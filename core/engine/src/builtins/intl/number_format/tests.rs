@@ -72,3 +72,27 @@ fn resolved_options_rounding_increment() {
         }));
     }
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn resolved_options_rounding_mode() {
+    use crate::{TestAction, js_string, run_test_actions};
+
+    run_test_actions([
+        TestAction::assert_eq(
+            "new Intl.NumberFormat('en').resolvedOptions().roundingMode",
+            js_string!("halfExpand"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.NumberFormat('en', { roundingMode: 'floor' }).resolvedOptions().roundingMode",
+            js_string!("floor"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.PluralRules('en', { roundingMode: 'trunc' }).resolvedOptions().roundingMode",
+            js_string!("trunc"),
+        ),
+        TestAction::assert(
+            "Object.keys(new Intl.NumberFormat('en').resolvedOptions()).indexOf('roundingMode') < Object.keys(new Intl.NumberFormat('en').resolvedOptions()).indexOf('roundingPriority')",
+        ),
+    ]);
+}
