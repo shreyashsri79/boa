@@ -87,6 +87,7 @@ pub(crate) mod plural_rules;
 pub(crate) mod segmenter;
 
 mod options;
+mod supported_values;
 
 // No singletons are allowed as lang markers.
 // Hopefully, we'll be able to migrate this to the definition of `Service` in the future
@@ -180,6 +181,11 @@ impl IntrinsicObject for Intl {
             .static_method(
                 Self::get_canonical_locales,
                 js_string!("getCanonicalLocales"),
+                1,
+            )
+            .static_method(
+                Self::supported_values_of,
+                js_string!("supportedValuesOf"),
                 1,
             )
             .build();
