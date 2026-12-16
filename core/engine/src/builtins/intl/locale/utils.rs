@@ -80,7 +80,7 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
 
     // TODO: Remove this workaround once ICU4X supports canonicalization of
     // Unicode extension value aliases (unicode-org/icu4x#3483).
-    // Currently ICU4X does not canonicalize "yes" → "true" for certain keys.
+    // ICU4X currently misses "yes" → "true" for certain keys and collation strength aliases.
     let keys: Vec<_> = tag
         .extensions
         .unicode
@@ -96,6 +96,18 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
                     && *v == value!("yes")
                 {
                     *v = value!("true");
+                }
+            }
+            "ks" => {
+                if let Some(v) = tag.extensions.unicode.keywords.get_mut(&k) {
+                    match v
+                        .as_single_subtag()
+                        .map(icu_locale::subtags::Subtag::as_str)
+                    {
+                        Some("primary") => *v = value!("level1"),
+                        Some("tertiary") => *v = value!("level3"),
+                        _ => {}
+                    }
                 }
             }
             _ => {}
