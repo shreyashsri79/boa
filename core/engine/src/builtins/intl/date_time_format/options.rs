@@ -4,7 +4,7 @@ use crate::{
     Context, JsError, JsNativeError, JsObject, JsResult, JsValue,
     builtins::{
         intl::{
-            ServicePreferences, date_time_format::FormatType, locale::validate_extension,
+            ServicePreferences, date_time_format::FormatType, number_format::has_numbering_system,
             options::get_number_option,
         },
         options::{OptionType, get_option},
@@ -25,10 +25,9 @@ use icu_datetime::{
     scaffold::CldrCalendar,
 };
 
-use icu_decimal::provider::DecimalSymbolsV1;
 use icu_locale::extensions::unicode::Value;
 use icu_provider::{
-    DataMarker, DataMarkerAttributes, DryDataProvider,
+    DataMarker, DryDataProvider,
     prelude::icu_locale_core::{
         LanguageIdentifier, extensions::unicode, preferences::LocalePreferences,
     },
@@ -623,10 +622,10 @@ impl TimeZoneName {
 impl ServicePreferences for DateTimeFormatterPreferences {
     fn validate(&mut self, id: &LanguageIdentifier, provider: &IntlProvider) {
         // Handle LDML unicode key "nu", Numbering system
-        self.numbering_system = self.numbering_system.take().filter(|nu| {
-            let attr = DataMarkerAttributes::from_str_or_panic(nu.as_str());
-            validate_extension::<DecimalSymbolsV1>(id, attr, provider)
-        });
+        self.numbering_system = self
+            .numbering_system
+            .take()
+            .filter(|nu| has_numbering_system(nu.as_str(), provider));
 
         // Handle LDML unicode key "ca", Calendar algorithm
         self.calendar_algorithm = self.calendar_algorithm.take().filter(|ca| match ca {
@@ -638,7 +637,9 @@ impl ServicePreferences for DateTimeFormatterPreferences {
             CalendarAlgorithm::Dangi => {
                 has_calendar_data_for_locale::<KoreanTraditional>(id, provider)
             }
-            CalendarAlgorithm::Ethiopic => has_calendar_data_for_locale::<Ethiopian>(id, provider),
+            CalendarAlgorithm::Ethioaa | CalendarAlgorithm::Ethiopic => {
+                has_calendar_data_for_locale::<Ethiopian>(id, provider)
+            }
             CalendarAlgorithm::Gregory => has_calendar_data_for_locale::<Gregorian>(id, provider),
             CalendarAlgorithm::Hebrew => has_calendar_data_for_locale::<Hebrew>(id, provider),
             CalendarAlgorithm::Indian => has_calendar_data_for_locale::<Indian>(id, provider),
@@ -647,7 +648,7 @@ impl ServicePreferences for DateTimeFormatterPreferences {
             CalendarAlgorithm::Roc => has_calendar_data_for_locale::<Roc>(id, provider),
             // All Hijri calendars should use the same locale data, even if they use
             // different algorithms.
-            CalendarAlgorithm::Hijri(_) => {
+            CalendarAlgorithm::Hijri(_) if icu_calendar::AnyCalendarKind::try_from(*ca).is_ok() => {
                 has_calendar_data_for_locale::<Hijri<hijri::TabularAlgorithm>>(id, provider)
             }
             CalendarAlgorithm::Iso8601 => true,

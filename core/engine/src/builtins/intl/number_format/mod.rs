@@ -5,7 +5,7 @@ use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
 use icu_decimal::{
     CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
     options::{DecimalFormatterOptions, GroupingStrategy},
-    preferences::NumberingSystem,
+    preferences::{CompactDecimalFormatterPreferences, NumberingSystem},
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
 };
 
@@ -46,7 +46,7 @@ pub(crate) use options::*;
 #[cfg(test)]
 mod tests;
 
-pub(crate) enum FormattedNumber<'a, T> {
+enum FormattedNumber<'a, T> {
     Decimal(FormattedDecimal<'a>),
     Compact(T),
 }
@@ -136,22 +136,52 @@ unsafe impl Trace for NumberFormat {
 impl NumberFormat {
     /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
     ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
+    /// The returned struct implements `Writeable`, allowing to either write the number as a full
     /// string or by parts.
     ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
     /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format<'l>(
-        &'l self,
-        value: &'l mut Decimal,
-    ) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
-        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
+    pub(crate) fn format<'l>(&'l self, value: &'l mut Decimal) -> impl Writeable + 'l {
+        struct Amount<'a, T> {
+            number: T,
+            currency: Option<&'a str>,
+        }
 
+        impl<T: Writeable> Writeable for Amount<'_, T> {
+            fn write_to_parts<S: PartsWrite + ?Sized>(&self, sink: &mut S) -> fmt::Result {
+                self.number.write_to_parts(sink)?;
+                if let Some(code) = self.currency {
+                    // PartitionNumberPattern falls back to the code when localized
+                    // currency symbols and names are unavailable in the provider.
+                    sink.write_str("\u{a0}")?;
+                    let part = writeable::Part {
+                        category: "decimal",
+                        value: "currency",
+                    };
+                    sink.with_part(part, |sink| fmt::Write::write_str(sink, code))?;
+                }
+                Ok(())
+            }
+
+            fn writeable_length_hint(&self) -> writeable::LengthHint {
+                self.number.writeable_length_hint()
+                    + self.currency.map_or(0, |code| "\u{a0}".len() + code.len())
+            }
+        }
+
+        // TODO: Missing support from ICU4X for Percent/Unit formatting and
+        // localized currency patterns, symbols and names.
+        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
 
-        self.formatter.format(value)
+        Amount {
+            number: self.formatter.format(value),
+            currency: match &self.unit_options {
+                UnitFormatOptions::Currency { currency, .. } => Some(currency.code()),
+                _ => None,
+            },
+        }
     }
 }
 
@@ -353,35 +383,18 @@ impl NumberFormat {
         // 14. Perform ? SetNumberFormatUnitOptions(numberFormat, options).
         let unit_options = UnitFormatOptions::from_options(&options, context)?;
 
-        // 15. Let style be numberFormat.[[Style]].
-        // 16. If style is "currency", then
-        let (min_fractional, max_fractional) = if unit_options.style() == Style::Currency {
-            // TODO: Missing support from ICU4X
-            // a. Let currency be numberFormat.[[Currency]].
-            // b. Let cDigits be CurrencyDigits(currency).
-            // c. Let mnfdDefault be cDigits.
-            // d. Let mxfdDefault be cDigits.
-            return Err(JsNativeError::typ().with_message("unimplemented").into());
-        } else {
-            // 17. Else,
-            (
-                // a. Let mnfdDefault be 0.
-                0,
-                // b. If style is "percent", then
-                if unit_options.style() == Style::Percent {
-                    // i. Let mxfdDefault be 0.
-                    0
-                } else {
-                    // c. Else,
-                    //    i. Let mxfdDefault be 3.
-                    3
-                },
-            )
-        };
-
-        // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
-        // 19. Set numberFormat.[[Notation]] to notation.
+        // 15-17. Get the notation before determining the default fraction digits.
         let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
+
+        // 18-19. Only standard currency notation uses CurrencyDigits for both defaults.
+        let (min_fractional, max_fractional) = match (&unit_options, notation) {
+            (UnitFormatOptions::Currency { currency, .. }, NotationKind::Standard) => {
+                let digits = currency.digits();
+                (digits, digits)
+            }
+            (UnitFormatOptions::Percent, _) => (0, 0),
+            _ => (0, 3),
+        };
 
         // 20. Perform ? SetNumberFormatDigitOptions(numberFormat, options, mnfdDefault, mxfdDefault, notation).
         let digit_options = DigitFormatOptions::from_options(
@@ -487,12 +500,15 @@ impl NumberFormat {
                 nu: Cell::new(None),
             };
 
+            // Explicit options are resolved separately from the locale's Unicode extensions.
+            let mut compact_preferences = CompactDecimalFormatterPreferences::from(&locale);
+            compact_preferences.numbering_system = intl_options.preferences.numbering_system;
             let formatter = match (notation, compact_display) {
                 // TODO: change when scientific/engineering have their own formatters.
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -500,7 +516,7 @@ impl NumberFormat {
                 (NotationKind::Scientific, _) => Formatter::Scientific(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -508,7 +524,7 @@ impl NumberFormat {
                 (NotationKind::Engineering, _) => Formatter::Engineering(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -516,7 +532,7 @@ impl NumberFormat {
                 (NotationKind::Compact, CompactDisplay::Long) => Formatter::Compact {
                     inner: CompactDecimalFormatter::try_new_long_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        compact_preferences,
                         options.into(),
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -525,7 +541,7 @@ impl NumberFormat {
                 (NotationKind::Compact, CompactDisplay::Short) => Formatter::Compact {
                     inner: CompactDecimalFormatter::try_new_short_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        compact_preferences,
                         options.into(),
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,

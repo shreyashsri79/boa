@@ -7,7 +7,7 @@ use fixed_decimal::{
 
 use boa_macros::js_str;
 use icu_decimal::{
-    DecimalFormatterPreferences, preferences::NumberingSystem, provider::DecimalSymbolsV1,
+    DecimalFormatterPreferences, preferences::NumberingSystem, provider::DecimalDigitsV1,
 };
 use icu_locale::extensions::unicode::Value;
 use icu_provider::{
@@ -244,6 +244,42 @@ pub(crate) struct Currency {
 }
 
 impl Currency {
+    // ICU4X does not bundle a currency registry. Sorted, unique Ccy entries from
+    // ISO 4217 List One (Current Currency & Funds), published 2026-09-17 by SIX.
+    // https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml
+    pub(in crate::builtins::intl) const CODES: &'static [&'static str] = &[
+        "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BHD",
+        "BIF", "BMD", "BND", "BOB", "BOV", "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF",
+        "CHE", "CHF", "CHW", "CLF", "CLP", "CNY", "COP", "COU", "CRC", "CUP", "CVE", "CZK", "DJF",
+        "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP",
+        "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR",
+        "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT",
+        "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP",
+        "MRU", "MUR", "MVR", "MWK", "MXN", "MXV", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR",
+        "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON", "RSD", "RUB",
+        "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN",
+        "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH",
+        "UGX", "USD", "USN", "UYI", "UYU", "UYW", "UZS", "VED", "VES", "VND", "VUV", "WST", "XAD",
+        "XAF", "XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XCD", "XCG", "XDR", "XOF", "XPD", "XPF",
+        "XPT", "XSU", "XTS", "XUA", "XXX", "YER", "ZAR", "ZMW", "ZWG",
+    ];
+
+    /// [`CurrencyDigits`](https://tc39.es/ecma402/#sec-currencydigits) uses the
+    /// minor units from the same ISO 4217 list, defaulting to two if unspecified.
+    pub(super) fn digits(self) -> u8 {
+        match self.inner.as_str() {
+            "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF"
+            | "UGX" | "UYI" | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+            "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+            "CLF" | "UYW" => 4,
+            _ => 2,
+        }
+    }
+
+    pub(super) fn code(&self) -> &str {
+        self.inner.as_str()
+    }
+
     pub(crate) fn to_js_string(self) -> JsString {
         let bytes = self.inner.as_bytes();
         js_string!(&[
@@ -304,6 +340,54 @@ pub(crate) struct Unit {
 }
 
 impl Unit {
+    pub(in crate::builtins::intl) const SANCTIONED_UNITS: [&'static str; 45] = [
+        "acre",
+        "bit",
+        "byte",
+        "celsius",
+        "centimeter",
+        "day",
+        "degree",
+        "fahrenheit",
+        "fluid-ounce",
+        "foot",
+        "gallon",
+        "gigabit",
+        "gigabyte",
+        "gram",
+        "hectare",
+        "hour",
+        "inch",
+        "kilobit",
+        "kilobyte",
+        "kilogram",
+        "kilometer",
+        "liter",
+        "megabit",
+        "megabyte",
+        "meter",
+        "microsecond",
+        "mile",
+        "mile-scandinavian",
+        "milliliter",
+        "millimeter",
+        "millisecond",
+        "minute",
+        "month",
+        "nanosecond",
+        "ounce",
+        "percent",
+        "petabyte",
+        "pound",
+        "second",
+        "stone",
+        "terabit",
+        "terabyte",
+        "week",
+        "yard",
+        "year",
+    ];
+
     /// Gets the corresponding `JsString` of this unit.
     pub(crate) fn to_js_string(&self) -> JsString {
         if self.denominator.is_empty() {
@@ -332,62 +416,14 @@ impl std::str::FromStr for Unit {
     ///
     /// [spec]: https://tc39.es/ecma402/#sec-iswellformedunitidentifier
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const SANCTIONED_UNITS: [&str; 45] = [
-            "acre",
-            "bit",
-            "byte",
-            "celsius",
-            "centimeter",
-            "day",
-            "degree",
-            "fahrenheit",
-            "fluid-ounce",
-            "foot",
-            "gallon",
-            "gigabit",
-            "gigabyte",
-            "gram",
-            "hectare",
-            "hour",
-            "inch",
-            "kilobit",
-            "kilobyte",
-            "kilogram",
-            "kilometer",
-            "liter",
-            "megabit",
-            "megabyte",
-            "meter",
-            "microsecond",
-            "mile",
-            "mile-scandinavian",
-            "milliliter",
-            "millimeter",
-            "millisecond",
-            "minute",
-            "month",
-            "nanosecond",
-            "ounce",
-            "percent",
-            "petabyte",
-            "pound",
-            "second",
-            "stone",
-            "terabit",
-            "terabyte",
-            "week",
-            "yard",
-            "year",
-        ];
-
         let (num, den) = s
             .split_once("-per-")
             .filter(|(_, den)| !den.is_empty())
             .unwrap_or((s, ""));
 
-        let num = SANCTIONED_UNITS
+        let num = Self::SANCTIONED_UNITS
             .binary_search(&num)
-            .map(|i| SANCTIONED_UNITS[i])
+            .map(|i| Self::SANCTIONED_UNITS[i])
             .map_err(|_| ParseUnitError)?;
 
         let num = JsStr::latin1(num.as_bytes());
@@ -395,9 +431,9 @@ impl std::str::FromStr for Unit {
         let den = if den.is_empty() {
             JsStr::EMPTY
         } else {
-            let value = SANCTIONED_UNITS
+            let value = Self::SANCTIONED_UNITS
                 .binary_search(&den)
-                .map(|i| SANCTIONED_UNITS[i])
+                .map(|i| Self::SANCTIONED_UNITS[i])
                 .map_err(|_| ParseUnitError)?;
 
             JsStr::latin1(value.as_bytes())
@@ -1248,12 +1284,19 @@ impl RoundingType {
     }
 }
 
+// ICU stores simple digit mappings under "und". A locale can use those digits
+// even when it has no numbering-system-specific decimal separators or signs.
+pub(in crate::builtins::intl) fn has_numbering_system(name: &str, provider: &IntlProvider) -> bool {
+    let attr = DataMarkerAttributes::from_str_or_panic(name);
+    validate_extension::<DecimalDigitsV1>(&LanguageIdentifier::UNKNOWN, attr, provider)
+}
+
 impl ServicePreferences for DecimalFormatterPreferences {
-    fn validate(&mut self, id: &LanguageIdentifier, provider: &IntlProvider) {
-        self.numbering_system = self.numbering_system.take().filter(|nu| {
-            let attr = DataMarkerAttributes::from_str_or_panic(nu.as_str());
-            validate_extension::<DecimalSymbolsV1>(id, attr, provider)
-        });
+    fn validate(&mut self, _: &LanguageIdentifier, provider: &IntlProvider) {
+        self.numbering_system = self
+            .numbering_system
+            .take()
+            .filter(|nu| has_numbering_system(nu.as_str(), provider));
     }
 
     impl_service_preferences!(numbering_system);
