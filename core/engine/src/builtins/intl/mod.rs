@@ -262,3 +262,27 @@ trait Service {
     /// The set of preferences used to resolve the provided locale.
     type Preferences: ServicePreferences;
 }
+
+#[cfg(all(test, feature = "intl_bundled"))]
+#[test]
+fn legacy_formatter_receiver() {
+    use crate::{TestAction, run_test_actions};
+
+    run_test_actions([
+        TestAction::run(indoc::indoc! {r#"
+            function chain(Formatter) {
+                const receiver = Object.create(Formatter.prototype);
+                const result = Formatter.call(receiver, "en");
+                return { receiver, result };
+            }
+            const date = chain(Intl.DateTimeFormat);
+            const number = chain(Intl.NumberFormat);
+        "#}),
+        TestAction::assert("date.result === date.receiver"),
+        TestAction::assert("number.result === number.receiver"),
+        TestAction::run("const [symbol] = Object.getOwnPropertySymbols(date.receiver)"),
+        TestAction::assert("symbol.description === 'IntlLegacyConstructedSymbol'"),
+        TestAction::assert("date.receiver[symbol] instanceof Intl.DateTimeFormat"),
+        TestAction::assert("number.receiver[symbol] instanceof Intl.NumberFormat"),
+    ]);
+}

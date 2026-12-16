@@ -202,6 +202,14 @@ impl Stack {
         )
     }
 
+    /// Push the receiver and function and return the frame pointer.
+    pub(crate) fn push_function_prologue(&mut self, this: JsValue, function: JsValue) -> u32 {
+        let fp = self.stack.len() as u32;
+        self.push(this);
+        self.push(function);
+        fp
+    }
+
     /// Push a value on the stack.
     pub(crate) fn push<T>(&mut self, value: T)
     where
@@ -624,9 +632,7 @@ impl Vm {
         this: JsValue,
         function: JsValue,
     ) {
-        self.stack.push(this);
-        self.stack.push(function);
-
+        self.stack.push_function_prologue(this, function);
         self.push_frame(frame);
     }
 

@@ -338,7 +338,7 @@ pub(crate) fn native_function_call(
         .vm
         .stack
         .calling_convention_pop_arguments(argument_count);
-    let _func = context.vm.stack.pop();
+    let func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
 
     // We technically don't need this since native functions don't push any new frames to the
@@ -367,25 +367,34 @@ pub(crate) fn native_function_call(
 
     // Push a lightweight frame for the native call so the frame stack
     // correctly represents the spec's execution context stack (§10.3).
-    let native_frame = CallFrame::new(
+    let mut native_frame = CallFrame::new(
         Gc::new(CodeBlock::new(JsString::default(), 0, true)),
         None,
         EnvironmentStack::new(),
         realm,
     )
     .with_flags(CallFrameFlags::REGISTERS_ALREADY_PUSHED | CallFrameFlags::NATIVE_FRAME);
+    // Native constructors receive NewTarget as their first argument. When
+    // called without `new`, keep the actual receiver available on the frame
+    // for built-ins such as Intl.DateTimeFormat and Intl.NumberFormat.
+    let this = if constructor.is_some() {
+        native_frame.fp = context.vm.stack.push_function_prologue(this, func);
+        JsValue::undefined()
+    } else {
+        this
+    };
     context.vm.frames.push(native_frame);
     context.vm.native_active_function = Some(this_function_object);
 
-    let result = if constructor.is_some() {
-        function.call(&JsValue::undefined(), &args, context)
-    } else {
-        function.call(&this, &args, context)
-    }
-    .map_err(|err| err.inject_realm(context.realm().clone()));
+    let result = function
+        .call(&this, &args, context)
+        .map_err(|err| err.inject_realm(context.realm().clone()));
 
     context.vm.native_active_function = None;
-    context.vm.frames.pop();
+    let frame = context.vm.frames.pop().expect("native frame must exist");
+    if constructor.is_some() {
+        context.vm.stack.truncate_to_frame(&frame);
+    }
 
     context.vm.shadow_stack.pop();
 
