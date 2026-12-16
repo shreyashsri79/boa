@@ -11,13 +11,37 @@ use icu_provider::{
 };
 
 use crate::{
+    TestAction,
     builtins::intl::{
         Service, ServicePreferences,
         locale::{default_locale, resolve_locale},
         options::{IntlOptions, LocaleMatcher},
     },
     context::icu::IntlProvider,
+    js_string, run_test_actions,
 };
+
+#[test]
+fn get_canonical_locales_measurement_system_alias() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales('und-u-ms-imperial')[0]",
+            js_string!("und-u-ms-uksystem"),
+        ),
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales('en-u-ca-imperial-ms-metric')[0]",
+            js_string!("en-u-ca-imperial-ms-metric"),
+        ),
+    ]);
+}
+
+#[test]
+fn locale_measurement_system_alias() {
+    run_test_actions([TestAction::assert_eq(
+        "new Intl.Locale('und-u-ms-imperial').toString()",
+        js_string!("und-u-ms-uksystem"),
+    )]);
+}
 
 #[derive(Debug, Copy, Clone)]
 struct TestPreferences {
