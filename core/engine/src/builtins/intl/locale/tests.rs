@@ -168,3 +168,31 @@ fn locale_resolution() {
         resolve_locale::<TestService>([locale!("bn-Arab")], &mut options, &provider).unwrap();
     assert_eq!(locale, "bn-u-nu-beng".parse().unwrap());
 }
+
+#[test]
+fn get_canonical_locales_collation_strength() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales('und-u-ks-primary')[0]",
+            js_string!("und-u-ks-level1"),
+        ),
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales('und-u-ks-tertiary')[0]",
+            js_string!("und-u-ks-level3"),
+        ),
+    ]);
+}
+
+#[test]
+fn locale_collation_strength() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "new Intl.Locale('und-u-ks-primary').toString()",
+            js_string!("und-u-ks-level1"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-u-ks-tertiary').toString()",
+            js_string!("und-u-ks-level3"),
+        ),
+    ]);
+}

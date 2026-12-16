@@ -13,7 +13,6 @@ use crate::{
     object::JsObject,
 };
 
-use icu_locale::extensions::unicode::value;
 use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer};
 use icu_provider::{
     DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataRequest,
@@ -90,15 +89,21 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
         .collect();
 
     for k in keys {
-        let (alias, canonical) = match k.as_str() {
-            "kb" | "kc" | "kh" | "kk" | "kn" => (value!("yes"), value!("true")),
-            "ms" => (value!("imperial"), value!("uksystem")),
+        let aliases: &[(&str, &str)] = match k.as_str() {
+            "kb" | "kc" | "kh" | "kk" | "kn" => &[("yes", "true")],
+            "ms" => &[("imperial", "uksystem")],
+            "ks" => &[("primary", "level1"), ("tertiary", "level3")],
             _ => continue,
         };
         if let Some(v) = tag.extensions.unicode.keywords.get_mut(&k)
-            && *v == alias
+            && let Some(current) = v
+                .as_single_subtag()
+                .map(icu_locale::subtags::Subtag::as_str)
+            && let Some((_, canonical)) = aliases.iter().find(|(alias, _)| *alias == current)
         {
-            *v = canonical;
+            *v = canonical
+                .parse()
+                .expect("canonical keyword values are valid subtags");
         }
     }
     Ok(tag)
