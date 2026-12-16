@@ -11,12 +11,14 @@ use icu_provider::{
 };
 
 use crate::{
+    TestAction,
     builtins::intl::{
         Service, ServicePreferences,
         locale::{default_locale, resolve_locale},
         options::{IntlOptions, LocaleMatcher},
     },
     context::icu::IntlProvider,
+    js_string, run_test_actions,
 };
 
 #[derive(Debug, Copy, Clone)]
@@ -143,4 +145,26 @@ fn locale_resolution() {
     let locale =
         resolve_locale::<TestService>([locale!("bn-Arab")], &mut options, &provider).unwrap();
     assert_eq!(locale, "bn-u-nu-beng".parse().unwrap());
+}
+
+#[test]
+fn canonicalize_calendar_aliases() {
+    for (input, canonical) in [
+        ("islamicc", "islamic-civil"),
+        ("ethiopic-amete-alem", "ethioaa"),
+        ("islamicc-extra", "islamicc-extra"),
+    ] {
+        let expected_tag = js_string!(format!("en-u-ca-{canonical}"));
+        run_test_actions([
+            TestAction::assert_eq(
+                format!("Intl.getCanonicalLocales('en-u-ca-{input}')[0]"),
+                expected_tag.clone(),
+            ),
+            TestAction::run(format!(
+                "const locale = new Intl.Locale('en-u-ca-gregory', {{ calendar: '{input}' }});"
+            )),
+            TestAction::assert_eq("locale.calendar", js_string!(canonical)),
+            TestAction::assert_eq("locale.toString()", expected_tag),
+        ]);
+    }
 }
