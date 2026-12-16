@@ -13,7 +13,7 @@ use crate::{
     object::JsObject,
 };
 
-use icu_locale::extensions::unicode::value;
+use icu_locale::extensions::{transform, unicode::value};
 use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer};
 use icu_provider::{
     DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataRequest,
@@ -99,6 +99,17 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
                 }
             }
             _ => {}
+        }
+    }
+
+    // ICU4X also leaves transformed extension value aliases unchanged.
+    let fields = &mut tag.extensions.transform.fields;
+    let aliases = [(transform::key!("m0"), "names", "prprname")];
+    for (key, alias, preferred) in aliases {
+        if let Some(value) = fields.get(&key)
+            && writeable::cmp_str(value, alias).is_eq()
+        {
+            fields.set(key, preferred.parse().expect("valid transform value"));
         }
     }
     Ok(tag)
