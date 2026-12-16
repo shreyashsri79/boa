@@ -11,12 +11,14 @@ use icu_provider::{
 };
 
 use crate::{
+    Context,
     builtins::intl::{
         Service, ServicePreferences,
-        locale::{default_locale, resolve_locale},
+        locale::{default_locale, locale_from_value, resolve_locale},
         options::{IntlOptions, LocaleMatcher},
     },
     context::icu::IntlProvider,
+    js_string,
 };
 
 #[derive(Debug, Copy, Clone)]
@@ -143,4 +145,16 @@ fn locale_resolution() {
     let locale =
         resolve_locale::<TestService>([locale!("bn-Arab")], &mut options, &provider).unwrap();
     assert_eq!(locale, "bn-u-nu-beng".parse().unwrap());
+}
+
+#[test]
+fn canonicalize_transformed_extension_alias() {
+    let mut context = Context::default();
+    let tag = js_string!("und-Latn-t-und-hani-m0-names");
+    let locale = locale_from_value(&tag.into(), &mut context).unwrap();
+    assert_eq!(locale, "und-Latn-t-und-hani-m0-prprname".parse().unwrap());
+
+    let tag = js_string!("en-t-k0-names-m0-names-extra");
+    let locale = locale_from_value(&tag.into(), &mut context).unwrap();
+    assert_eq!(locale, "en-t-k0-names-m0-names-extra".parse().unwrap());
 }
