@@ -287,8 +287,9 @@ impl BuiltInConstructor for Locale {
 
         // 31. Let r be MakeLocaleRecord(tag, opt, localeExtensionKeys).
         // 32. Set locale.[[Locale]] to r.[[locale]].
-        if let Some(ca) = ca {
+        if let Some(mut ca) = ca {
             // 33. Set locale.[[Calendar]] to r.[[ca]].
+            canonicalize_calendar(&mut ca);
             tag.extensions.unicode.keywords.set(key!("ca"), ca);
         }
         if let Some(co) = co {
