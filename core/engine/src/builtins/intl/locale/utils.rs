@@ -27,9 +27,9 @@ use icu_datetime::provider::{
 };
 use icu_decimal::provider::DecimalSymbolsV1;
 use icu_locale::{
-    LanguageIdentifier, Locale, LocaleCanonicalizer,
+    LanguageIdentifier, Locale, LocaleCanonicalizer, LocaleExpander,
     extensions::unicode::{SubdivisionId, Value, key, value},
-    subtags::{Language, Region, region},
+    subtags::{Language, Region, language, region},
 };
 use icu_provider::{
     DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataProvider,
@@ -123,6 +123,16 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
         }
     }
     Ok(tag)
+}
+
+/// Adds likely subtags like [`LocaleExpander::maximize`], but also replaces an
+/// undefined language, as CLDR 44 does ("und" maps to "en-Latn-US").
+pub(super) fn add_likely_subtags(expander: &LocaleExpander, id: &mut LanguageIdentifier) {
+    expander.maximize(id);
+    if id.language == Language::UNKNOWN {
+        id.language = language!("en");
+        expander.maximize(id);
+    }
 }
 
 // Use ICU4X's CalendarAlgorithm alias table and preserve unknown calendars.
