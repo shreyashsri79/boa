@@ -732,3 +732,33 @@ fn canonicalize_calendar_aliases() {
         ]);
     }
 }
+
+#[test]
+fn likely_subtags_undefined_language() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "new Intl.Locale('und').maximize().toString()",
+            js_string!("en-Latn-US"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-150').maximize().toString()",
+            js_string!("en-Latn-150"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-AQ').maximize().toString()",
+            js_string!("en-Latn-AQ"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und').minimize().toString()",
+            js_string!("en"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-150').minimize().toString()",
+            js_string!("en-150"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-Thai').maximize().toString()",
+            js_string!("th-Thai-TH"),
+        ),
+    ]);
+}
