@@ -1,8 +1,7 @@
 use crate::{builtins::options::get_option, realm::Realm, string::StaticJsStrings};
 use icu_locale::{
-    extensions::unicode::Value,
-    extensions_unicode_key as key, extensions_unicode_value as value,
-    preferences::extensions::unicode::keywords::{CollationCaseFirst, HourCycle},
+    extensions::unicode::Value, extensions_unicode_key as key, extensions_unicode_value as value,
+    preferences::extensions::unicode::keywords::CollationCaseFirst,
 };
 
 #[cfg(all(test, feature = "intl_bundled"))]
@@ -83,6 +82,7 @@ impl IntrinsicObject for Locale {
             .method(Self::maximize, js_string!("maximize"), 0)
             .method(Self::minimize, js_string!("minimize"), 0)
             .method(Self::to_string, js_string!("toString"), 0)
+            .method(Self::get_hour_cycles, js_string!("getHourCycles"), 0)
             .accessor(
                 js_string!("baseName"),
                 Some(base_name),
@@ -163,7 +163,7 @@ impl BuiltInObject for Locale {
 
 impl BuiltInConstructor for Locale {
     const CONSTRUCTOR_ARGUMENTS: usize = 1;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 26;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 27;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 0;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -268,7 +268,22 @@ impl BuiltInConstructor for Locale {
 
         // 21. Let hc be ? GetOption(options, "hourCycle", string, « "h11", "h12", "h23", "h24" », undefined).
         // 22. Set opt.[[hc]] to hc.
-        let hc = get_option::<HourCycle>(options, js_string!("hourCycle"), context)?;
+        // ICU4X's HourCycle has no h24 variant. Preserve all four values in the locale.
+        let hc = match get_option::<JsString>(options, js_string!("hourCycle"), context)?
+            .map(|s| s.to_std_string_escaped())
+            .as_deref()
+        {
+            Some("h11") => Some(value!("h11")),
+            Some("h12") => Some(value!("h12")),
+            Some("h23") => Some(value!("h23")),
+            Some("h24") => Some(value!("h24")),
+            Some(_) => {
+                return Err(JsNativeError::range()
+                    .with_message("unknown hourCycle option")
+                    .into());
+            }
+            None => None,
+        };
 
         // 23. Let kf be ? GetOption(options, "caseFirst", string, « "upper", "lower", "false" », undefined).
         // 24. Set opt.[[kf]] to kf.
@@ -297,7 +312,7 @@ impl BuiltInConstructor for Locale {
         }
         if let Some(hc) = hc {
             // 35. Set locale.[[HourCycle]] to r.[[hc]].
-            tag.extensions.unicode.keywords.set(key!("hc"), hc.into());
+            tag.extensions.unicode.keywords.set(key!("hc"), hc);
         }
         if let Some(kf) = kf {
             // 36. If localeExtensionKeys contains "kf", then
@@ -433,6 +448,34 @@ impl Locale {
 
         // 3. Return loc.[[Locale]].
         Ok(js_string!(loc.to_string()).into())
+    }
+
+    /// [`Intl.Locale.prototype.getHourCycles ( )`][spec].
+    ///
+    /// More information:
+    ///  - [MDN documentation][mdn]
+    ///
+    /// [spec]: https://tc39.es/proposal-intl-locale-info/#sec-Intl.Locale.prototype.getHourCycles
+    /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Locale/getHourCycles
+    pub(crate) fn get_hour_cycles(
+        this: &JsValue,
+        _: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // 1. Let loc be the this value.
+        // 2. Perform ? RequireInternalSlot(loc, [[InitializedLocale]]).
+        let object = this.as_object();
+        let loc = object
+            .as_ref()
+            .and_then(|o| o.downcast_ref::<icu_locale::Locale>())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message(
+                    "`Locale.prototype.getHourCycles` can only be called on a `Locale` object",
+                )
+            })?;
+
+        // 3. Return HourCyclesOfLocale(loc).
+        Ok(hour_cycles_of_locale(&loc, context)?.into())
     }
 
     /// [`get Intl.Locale.prototype.baseName`][spec].
