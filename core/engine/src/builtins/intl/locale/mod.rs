@@ -83,6 +83,7 @@ impl IntrinsicObject for Locale {
             .method(Self::maximize, js_string!("maximize"), 0)
             .method(Self::minimize, js_string!("minimize"), 0)
             .method(Self::to_string, js_string!("toString"), 0)
+            .method(Self::get_collations, js_string!("getCollations"), 0)
             .accessor(
                 js_string!("baseName"),
                 Some(base_name),
@@ -163,7 +164,7 @@ impl BuiltInObject for Locale {
 
 impl BuiltInConstructor for Locale {
     const CONSTRUCTOR_ARGUMENTS: usize = 1;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 26;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 27;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 0;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -433,6 +434,34 @@ impl Locale {
 
         // 3. Return loc.[[Locale]].
         Ok(js_string!(loc.to_string()).into())
+    }
+
+    /// [`Intl.Locale.prototype.getCollations ( )`][spec].
+    ///
+    /// More information:
+    ///  - [MDN documentation][mdn]
+    ///
+    /// [spec]: https://tc39.es/proposal-intl-locale-info/#sec-Intl.Locale.prototype.getCollations
+    /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/Locale/getCollations
+    pub(crate) fn get_collations(
+        this: &JsValue,
+        _: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // 1. Let loc be the this value.
+        // 2. Perform ? RequireInternalSlot(loc, [[InitializedLocale]]).
+        let object = this.as_object();
+        let loc = object
+            .as_ref()
+            .and_then(|o| o.downcast_ref::<icu_locale::Locale>())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message(
+                    "`Locale.prototype.getCollations` can only be called on a `Locale` object",
+                )
+            })?;
+
+        // 3. Return CollationsOfLocale(loc).
+        Ok(collations_of_locale(&loc, context).into())
     }
 
     /// [`get Intl.Locale.prototype.baseName`][spec].
