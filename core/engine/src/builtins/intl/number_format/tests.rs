@@ -1,6 +1,21 @@
 use crate::builtins::intl::number_format::RoundingIncrement;
 use fixed_decimal::RoundingIncrement::*;
 
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn numbering_system_option_overrides_locale_extension() {
+    use crate::{TestAction, js_string, run_test_actions};
+
+    run_test_actions([
+        TestAction::run(
+            "const nf = new Intl.NumberFormat('en-u-nu-latn', { numberingSystem: 'arab' });",
+        ),
+        TestAction::assert_eq("nf.resolvedOptions().locale", js_string!("en")),
+        TestAction::assert_eq("nf.resolvedOptions().numberingSystem", js_string!("arab")),
+        TestAction::assert_eq("nf.format(123)", js_string!("١٢٣")),
+    ]);
+}
+
 #[test]
 fn u16_to_rounding_increment_sunny_day() {
     #[rustfmt::skip]
