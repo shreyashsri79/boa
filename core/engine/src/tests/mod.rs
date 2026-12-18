@@ -18,6 +18,29 @@ mod to_string;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 
+#[cfg(feature = "temporal")]
+#[test]
+fn temporal_rejects_deprecated_islamic_calendar() {
+    run_test_actions(
+        [
+            "Temporal.PlainDate.from({ year: 1500, month: 1, day: 1, calendar: 'islamic' })",
+            "Temporal.ZonedDateTime.from({ year: 1500, month: 1, day: 1, calendar: 'ISLAMIC' })",
+            "new Temporal.PlainDate(2025, 1, 1, 'islamic')",
+            "new Temporal.PlainDate(2025, 1, 1).withCalendar('2025-01-01[u-ca=islamic]')",
+            "Temporal.PlainDate.from('2025-01-01[!u-ca=Islamic]')",
+            "Temporal.ZonedDateTime.from('2025-01-01T00:00[UTC][u-ca=islamic]')",
+            "Temporal.Duration.compare('P1M', 'P30D', { relativeTo: '2025-01-01[u-ca=islamic]' })",
+        ]
+        .map(|source| {
+            TestAction::assert_native_error(source, JsNativeErrorKind::Range, "unknown calendar")
+        }),
+    );
+    run_test_actions([TestAction::assert_eq(
+        "Temporal.PlainDate.from('2025-01-01[u-ca=islamicc][u-ca=islamic]').calendarId",
+        js_str!("islamic-civil"),
+    )]);
+}
+
 #[test]
 fn length_correct_value_on_string_literal() {
     run_test_actions([TestAction::assert_eq("'hello'.length", 5)]);
