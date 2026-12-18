@@ -30,10 +30,11 @@ use temporal_rs::{
 };
 
 use super::{
-    PlainDateTime, ZonedDateTime, calendar::get_temporal_calendar_slot_value_with_default,
+    PlainDateTime, ZonedDateTime,
+    calendar::{self, get_temporal_calendar_slot_value_with_default},
     create_temporal_datetime, create_temporal_duration, create_temporal_zoneddatetime,
-    options::get_difference_settings, to_temporal_duration_record, to_temporal_time,
-    to_temporal_timezone_identifier,
+    options::get_difference_settings,
+    to_temporal_duration_record, to_temporal_time, to_temporal_timezone_identifier,
 };
 use super::{create_temporal_month_day, create_temporal_year_month};
 
@@ -295,18 +296,7 @@ impl BuiltInConstructor for PlainDate {
             .get_or_undefined(2)
             .to_finitef64(context)?
             .as_integer_with_truncation::<u8>();
-        let calendar_slot = args
-            .get_or_undefined(3)
-            .map(|s| {
-                s.as_string()
-                    .as_ref()
-                    .map(JsString::to_std_string_lossy)
-                    .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))
-            })
-            .transpose()?
-            .map(|s| Calendar::try_from_utf8(s.as_bytes()))
-            .transpose()?
-            .unwrap_or_default();
+        let calendar_slot = calendar::calendar_from_argument(args.get_or_undefined(3))?;
 
         let inner = InnerDate::try_new(year, month, day, calendar_slot)?;
 
@@ -1300,8 +1290,7 @@ pub(crate) fn to_temporal_date(
     };
 
     // 4. Let result be ? ParseISODateTime(item, « TemporalDateTimeString[~Zoned] »).
-    let result = date_like_string
-        .to_std_string_escaped()
+    let result = calendar::validated_calendar_string(&date_like_string)?
         .parse::<InnerDate>()
         .map_err(|err| JsNativeError::range().with_message(err.to_string()))?;
 

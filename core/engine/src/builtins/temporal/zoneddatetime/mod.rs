@@ -34,7 +34,7 @@ use temporal_rs::{
 };
 
 use super::{
-    calendar::get_temporal_calendar_slot_value_with_default,
+    calendar::{self, get_temporal_calendar_slot_value_with_default},
     create_temporal_date, create_temporal_datetime, create_temporal_duration,
     create_temporal_instant, create_temporal_time, is_partial_temporal_object,
     options::{TemporalUnitGroup, get_difference_settings, get_temporal_unit},
@@ -438,18 +438,7 @@ impl BuiltInConstructor for ZonedDateTime {
         //  8. If calendar is undefined, set calendar to "iso8601".
         //  9. If calendar is not a String, throw a TypeError exception.
         //  10. Set calendar to ? CanonicalizeCalendar(calendar).
-        let calendar = args
-            .get_or_undefined(2)
-            .map(|s| {
-                s.as_string()
-                    .as_ref()
-                    .map(JsString::to_std_string_lossy)
-                    .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))
-            })
-            .transpose()?
-            .map(|s| Calendar::try_from_utf8(s.as_bytes()))
-            .transpose()?
-            .unwrap_or_default();
+        let calendar = calendar::calendar_from_argument(args.get_or_undefined(2))?;
 
         let inner = ZonedDateTimeInner::try_new_with_provider(
             epoch_nanos.to_i128(),
@@ -1711,7 +1700,7 @@ pub(crate) fn to_temporal_zoneddatetime(
         JsVariant::String(zdt_source) => {
             // b. Let result be ? ParseISODateTime(item, « TemporalDateTimeString[+Zoned] »).
             let parsed = ParsedZonedDateTime::from_utf8_with_provider(
-                zdt_source.to_std_string_escaped().as_bytes(),
+                calendar::validated_calendar_string(&zdt_source)?.as_bytes(),
                 context.timezone_provider(),
             )?;
             // c. Let annotation be result.[[TimeZone]].[[TimeZoneAnnotation]].

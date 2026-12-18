@@ -7,7 +7,10 @@ use crate::{
     builtins::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject,
         options::{get_option, get_options_object},
-        temporal::{calendar::get_temporal_calendar_slot_value_with_default, to_calendar_fields},
+        temporal::{
+            calendar::{self, get_temporal_calendar_slot_value_with_default},
+            to_calendar_fields,
+        },
     },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     js_string,
@@ -19,7 +22,7 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 
 use temporal_rs::{
-    Calendar, MonthCode, PlainMonthDay as InnerMonthDay,
+    MonthCode, PlainMonthDay as InnerMonthDay,
     fields::CalendarFields,
     options::{DisplayCalendar, Overflow},
     parsed_intermediates::ParsedDate,
@@ -141,18 +144,7 @@ impl BuiltInConstructor for PlainMonthDay {
             .to_finitef64(context)?
             .as_integer_with_truncation::<u8>();
 
-        let calendar = args
-            .get_or_undefined(2)
-            .map(|s| {
-                s.as_string()
-                    .as_ref()
-                    .map(JsString::to_std_string_lossy)
-                    .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))
-            })
-            .transpose()?
-            .map(|s| Calendar::try_from_utf8(s.as_bytes()))
-            .transpose()?
-            .unwrap_or_default();
+        let calendar = calendar::calendar_from_argument(args.get_or_undefined(2))?;
 
         let ref_year = args
             .get_or_undefined(3)
@@ -575,8 +567,9 @@ fn to_temporal_month_day(
     // 5. Let calendar be result.[[Calendar]].
     // 6. If calendar is empty, set calendar to "iso8601".
     // 7. Set calendar to ? CanonicalizeCalendar(calendar).
-    let parse_record =
-        ParsedDate::month_day_from_utf8(md_string.to_std_string_escaped().as_bytes())?;
+    let parse_record = ParsedDate::month_day_from_utf8(
+        calendar::validated_calendar_string(&md_string)?.as_bytes(),
+    )?;
     // 8. Let resolvedOptions be ? GetOptionsObject(options).
     let options = get_options_object(options)?;
     // 9. Perform ? GetTemporalOverflowOption(resolvedOptions).

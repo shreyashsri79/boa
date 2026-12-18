@@ -237,7 +237,7 @@ pub(crate) fn get_relative_to_option(
     };
     // Steps 7-12 are handled by temporal_rs
     Ok(Some(RelativeTo::try_from_str_with_provider(
-        &relative_to_str.to_std_string_escaped(),
+        &calendar::validated_calendar_string(&relative_to_str)?,
         context.timezone_provider(),
     )?))
 }

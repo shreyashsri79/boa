@@ -3,10 +3,38 @@
 use std::str::FromStr;
 
 use super::extract_from_temporal_type;
-use crate::{Context, JsNativeError, JsObject, JsResult, JsValue, js_string};
-use temporal_rs::Calendar;
+use crate::{Context, JsNativeError, JsObject, JsResult, JsString, JsValue, js_string};
+use temporal_rs::{Calendar, parsers::parse_allowed_calendar_formats};
 
 // -- `Calendar` Abstract Operations --
+
+/// Check the original identifier before `temporal_rs` maps `islamic` to `islamic-civil`.
+pub(super) fn validated_calendar_string(value: &JsString) -> JsResult<String> {
+    let source = value.to_std_string_escaped();
+    let id = if source.contains("u-ca=") {
+        parse_allowed_calendar_formats(source.as_bytes()).unwrap_or_default()
+    } else {
+        source.as_bytes()
+    };
+    if id.eq_ignore_ascii_case(b"islamic") {
+        return Err(JsNativeError::range()
+            .with_message("unknown calendar")
+            .into());
+    }
+    Ok(source)
+}
+
+pub(super) fn calendar_from_argument(value: &JsValue) -> JsResult<Calendar> {
+    if value.is_undefined() {
+        return Ok(Calendar::ISO);
+    }
+    let id = value
+        .as_string()
+        .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))?;
+    Ok(Calendar::try_from_utf8(
+        validated_calendar_string(&id)?.as_bytes(),
+    )?)
+}
 
 /// 12.2.9 `GetTemporalCalendarSlotValueWithISODefault ( item )`
 #[allow(unused)]
@@ -66,5 +94,7 @@ pub(crate) fn to_temporal_calendar_identifier(calendar_like: &JsValue) -> JsResu
     };
     // 3. Let identifier be ? ParseTemporalCalendarString(temporalCalendarLike).
     // 4. Return ? CanonicalizeCalendar(identifier).
-    Ok(Calendar::from_str(&calendar_id.to_std_string_escaped())?)
+    Ok(Calendar::from_str(&validated_calendar_string(
+        &calendar_id,
+    )?)?)
 }

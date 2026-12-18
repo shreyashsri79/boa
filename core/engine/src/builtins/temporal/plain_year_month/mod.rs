@@ -28,8 +28,10 @@ use temporal_rs::{
 };
 
 use super::{
-    DateTimeValues, calendar::get_temporal_calendar_slot_value_with_default, create_temporal_date,
-    create_temporal_duration, is_partial_temporal_object, options::get_difference_settings,
+    DateTimeValues,
+    calendar::{self, get_temporal_calendar_slot_value_with_default},
+    create_temporal_date, create_temporal_duration, is_partial_temporal_object,
+    options::get_difference_settings,
     to_temporal_duration,
 };
 
@@ -225,18 +227,7 @@ impl BuiltInConstructor for PlainYearMonth {
             .as_integer_with_truncation::<u8>();
 
         // 5. Let calendar be ? ToTemporalCalendarSlotValue(calendarLike, "iso8601").
-        let calendar = args
-            .get_or_undefined(2)
-            .map(|s| {
-                s.as_string()
-                    .as_ref()
-                    .map(JsString::to_std_string_lossy)
-                    .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))
-            })
-            .transpose()?
-            .map(|s| Calendar::try_from_utf8(s.as_bytes()))
-            .transpose()?
-            .unwrap_or_default();
+        let calendar = calendar::calendar_from_argument(args.get_or_undefined(2))?;
 
         // 6. Let ref be ? ToIntegerWithTruncation(referenceISODay).
         let ref_day = args
@@ -832,7 +823,7 @@ fn to_temporal_year_month(
     };
 
     // 4. Let result be ? ParseISODateTime(item, « TemporalYearMonthString »).
-    let result = InnerYearMonth::from_str(&ym_string.to_std_string_escaped())?;
+    let result = InnerYearMonth::from_str(&calendar::validated_calendar_string(&ym_string)?)?;
     // 5. Let calendar be result.[[Calendar]].
     // 6. If calendar is empty, set calendar to "iso8601".
     // 7. Set calendar to ? CanonicalizeCalendar(calendar).

@@ -36,7 +36,7 @@ use temporal_rs::{
 
 use super::{
     PlainDate, ZonedDateTime,
-    calendar::get_temporal_calendar_slot_value_with_default,
+    calendar::{self, get_temporal_calendar_slot_value_with_default},
     create_temporal_date, create_temporal_duration, create_temporal_time,
     create_temporal_zoneddatetime,
     options::{TemporalUnitGroup, get_difference_settings, get_digits_option, get_temporal_unit},
@@ -441,18 +441,7 @@ impl BuiltInConstructor for PlainDateTime {
                 Ok(int as u16)
             })?;
 
-        let calendar_slot = args
-            .get_or_undefined(9)
-            .map(|s| {
-                s.as_string()
-                    .as_ref()
-                    .map(JsString::to_std_string_lossy)
-                    .ok_or_else(|| JsNativeError::typ().with_message("calendar must be a string."))
-            })
-            .transpose()?
-            .map(|s| Calendar::try_from_utf8(s.as_bytes()))
-            .transpose()?
-            .unwrap_or_default();
+        let calendar_slot = calendar::calendar_from_argument(args.get_or_undefined(9))?;
 
         let dt = InnerDateTime::try_new(
             iso_year,
@@ -1530,7 +1519,7 @@ pub(crate) fn to_temporal_datetime(
     // f. If calendar is empty, set calendar to "iso8601".
     // g. If IsBuiltinCalendar(calendar) is false, throw a RangeError exception.
     // h. Set calendar to CanonicalizeUValue("ca", calendar).
-    let date = string.to_std_string_escaped().parse::<InnerDateTime>()?;
+    let date = calendar::validated_calendar_string(&string)?.parse::<InnerDateTime>()?;
     // i. Perform ? GetTemporalOverflowOption(resolvedOptions).
     let resolved_options = get_options_object(&options.unwrap_or_default())?;
     let _ = get_option::<Overflow>(&resolved_options, js_string!("overflow"), context)?;
