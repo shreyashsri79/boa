@@ -296,22 +296,29 @@ impl std::str::FromStr for Currency {
 impl ParsableOptionType for Currency {}
 
 #[derive(Debug, Eq, PartialEq)]
+pub(super) struct SimpleUnit {
+    pub(super) name: &'static str,
+    pub(super) symbol: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Unit {
-    // INVARIANT: `numerator` must only contain ASCII lowercase alphabetic letters or `-`.
-    numerator: JsStr<'static>,
-    // INVARIANT: if `denominator` is not empty, it must only contain ASCII lowercase alphabetic letters or `-`
-    denominator: JsStr<'static>,
+    pub(super) numerator: &'static SimpleUnit,
+    pub(super) denominator: Option<&'static SimpleUnit>,
 }
 
 impl Unit {
     /// Gets the corresponding `JsString` of this unit.
     pub(crate) fn to_js_string(&self) -> JsString {
-        if self.denominator.is_empty() {
-            js_string!(self.numerator)
+        let numerator = JsStr::latin1(self.numerator.name.as_bytes());
+        if let Some(denominator) = self.denominator {
+            js_string!(
+                numerator,
+                js_str!("-per-"),
+                JsStr::latin1(denominator.name.as_bytes())
+            )
         } else {
-            // TODO: this is not optimal for now, but the new JS strings should
-            // allow us to optimize this to simple casts from ASCII to JsString.
-            js_string!(self.numerator, js_str!("-per-"), self.denominator)
+            js_string!(numerator)
         }
     }
 }
@@ -332,80 +339,73 @@ impl std::str::FromStr for Unit {
     ///
     /// [spec]: https://tc39.es/ecma402/#sec-iswellformedunitidentifier
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const SANCTIONED_UNITS: [&str; 45] = [
-            "acre",
-            "bit",
-            "byte",
-            "celsius",
-            "centimeter",
-            "day",
-            "degree",
-            "fahrenheit",
-            "fluid-ounce",
-            "foot",
-            "gallon",
-            "gigabit",
-            "gigabyte",
-            "gram",
-            "hectare",
-            "hour",
-            "inch",
-            "kilobit",
-            "kilobyte",
-            "kilogram",
-            "kilometer",
-            "liter",
-            "megabit",
-            "megabyte",
-            "meter",
-            "microsecond",
-            "mile",
-            "mile-scandinavian",
-            "milliliter",
-            "millimeter",
-            "millisecond",
-            "minute",
-            "month",
-            "nanosecond",
-            "ounce",
-            "percent",
-            "petabyte",
-            "pound",
-            "second",
-            "stone",
-            "terabit",
-            "terabyte",
-            "week",
-            "yard",
-            "year",
+        const fn unit(name: &'static str, symbol: &'static str) -> SimpleUnit {
+            SimpleUnit { name, symbol }
+        }
+
+        // Default symbols for locales without a more specific unit pattern.
+        const SANCTIONED_UNITS: [SimpleUnit; 45] = [
+            unit("acre", "ac"),
+            unit("bit", "bit"),
+            unit("byte", "B"),
+            unit("celsius", "°C"),
+            unit("centimeter", "cm"),
+            unit("day", "d"),
+            unit("degree", "°"),
+            unit("fahrenheit", "°F"),
+            unit("fluid-ounce", "fl oz"),
+            unit("foot", "ft"),
+            unit("gallon", "gal"),
+            unit("gigabit", "Gb"),
+            unit("gigabyte", "GB"),
+            unit("gram", "g"),
+            unit("hectare", "ha"),
+            unit("hour", "h"),
+            unit("inch", "in"),
+            unit("kilobit", "kb"),
+            unit("kilobyte", "kB"),
+            unit("kilogram", "kg"),
+            unit("kilometer", "km"),
+            unit("liter", "L"),
+            unit("megabit", "Mb"),
+            unit("megabyte", "MB"),
+            unit("meter", "m"),
+            unit("microsecond", "μs"),
+            unit("mile", "mi"),
+            unit("mile-scandinavian", "smi"),
+            unit("milliliter", "mL"),
+            unit("millimeter", "mm"),
+            unit("millisecond", "ms"),
+            unit("minute", "min"),
+            unit("month", "mo"),
+            unit("nanosecond", "ns"),
+            unit("ounce", "oz"),
+            unit("percent", "%"),
+            unit("petabyte", "PB"),
+            unit("pound", "lb"),
+            unit("second", "s"),
+            unit("stone", "st"),
+            unit("terabit", "Tb"),
+            unit("terabyte", "TB"),
+            unit("week", "wk"),
+            unit("yard", "yd"),
+            unit("year", "yr"),
         ];
 
-        let (num, den) = s
-            .split_once("-per-")
-            .filter(|(_, den)| !den.is_empty())
-            .unwrap_or((s, ""));
-
-        let num = SANCTIONED_UNITS
-            .binary_search(&num)
-            .map(|i| SANCTIONED_UNITS[i])
-            .map_err(|_| ParseUnitError)?;
-
-        let num = JsStr::latin1(num.as_bytes());
-
-        let den = if den.is_empty() {
-            JsStr::EMPTY
-        } else {
-            let value = SANCTIONED_UNITS
-                .binary_search(&den)
-                .map(|i| SANCTIONED_UNITS[i])
-                .map_err(|_| ParseUnitError)?;
-
-            JsStr::latin1(value.as_bytes())
+        let lookup = |name: &str| {
+            SANCTIONED_UNITS
+                .binary_search_by_key(&name, |unit| unit.name)
+                .map(|i| &SANCTIONED_UNITS[i])
+                .map_err(|_| ParseUnitError)
         };
 
+        let (numerator, denominator) = match s.split_once("-per-") {
+            Some((num, den)) => (lookup(num)?, Some(lookup(den)?)),
+            None => (lookup(s)?, None),
+        };
         Ok(Self {
-            numerator: num,
-            denominator: den,
+            numerator,
+            denominator,
         })
     }
 }
@@ -413,7 +413,7 @@ impl std::str::FromStr for Unit {
 impl ParsableOptionType for Unit {}
 
 #[derive(Debug)]
-#[allow(variant_size_differences)] // 40 bytes is not big enough to require moving `Unit` to the heap.
+#[allow(variant_size_differences)] // Two static references do not warrant a heap allocation.
 pub(crate) enum UnitFormatOptions {
     Decimal,
     Percent,
