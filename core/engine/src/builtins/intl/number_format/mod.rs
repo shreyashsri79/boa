@@ -13,7 +13,7 @@ use icu_locale::{Locale, extensions::unicode::Value};
 use icu_provider::{DataMarker, DataMarkerAttributes, DynamicDataProvider, buf::BufferMarker};
 use num_bigint::BigInt;
 use num_traits::Num;
-use writeable::{PartsWrite, Writeable, adapters::CoreWriteAsPartsWrite};
+use writeable::{PartsWrite, Writeable};
 
 use super::{
     Service,
@@ -133,25 +133,174 @@ unsafe impl Trace for NumberFormat {
     });
 }
 
-impl NumberFormat {
-    /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
-    ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
-    /// string or by parts.
-    ///
-    /// [full]: https://tc39.es/ecma402/#sec-formatnumber
-    /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format<'l>(
-        &'l self,
-        value: &'l mut Decimal,
-    ) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
-        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
+/// An Intl mathematical value. `Decimal` cannot represent non-finite values.
+#[derive(Debug)]
+pub(crate) enum IntlMathematicalValue {
+    Finite(Decimal),
+    PositiveInfinity,
+    NegativeInfinity,
+    NaN,
+}
 
+impl From<Decimal> for IntlMathematicalValue {
+    fn from(value: Decimal) -> Self {
+        Self::Finite(value)
+    }
+}
+
+#[derive(Debug)]
+struct NumberPart {
+    kind: &'static str,
+    value: String,
+    source: Option<&'static str>,
+}
+
+impl NumberPart {
+    fn is_sign(&self) -> bool {
+        matches!(self.kind, "minusSign" | "plusSign")
+    }
+
+    fn new(kind: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            kind,
+            value: value.into(),
+            source: None,
+        }
+    }
+}
+
+struct PartsCollector {
+    kind: &'static str,
+    parts: Vec<NumberPart>,
+}
+
+impl fmt::Write for PartsCollector {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if s.is_empty() {
+            return Ok(());
+        }
+        if let Some(last) = self.parts.last_mut().filter(|p| p.kind == self.kind) {
+            last.value.push_str(s);
+        } else {
+            self.parts.push(NumberPart::new(self.kind, s));
+        }
+        Ok(())
+    }
+}
+
+impl PartsWrite for PartsCollector {
+    type SubPartsWrite = Self;
+
+    fn with_part(
+        &mut self,
+        part: writeable::Part,
+        mut f: impl FnMut(&mut Self) -> fmt::Result,
+    ) -> fmt::Result {
+        // ICU4X nests group separators inside the integer. Emit each run separately.
+        let previous = self.kind;
+        self.kind = part.value;
+        f(self)?;
+        self.kind = previous;
+        Ok(())
+    }
+}
+
+fn parts_to_string(parts: &[NumberPart]) -> JsString {
+    js_string!(parts.iter().map(|p| p.value.as_str()).collect::<String>())
+}
+
+impl NumberFormat {
+    /// [`FormatNumeric ( numberFormat, x )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-formatnumber
+    pub(crate) fn format(&self, value: impl Into<IntlMathematicalValue>) -> JsResult<JsString> {
+        let value = value.into();
+        // Keep the direct ICU path when no additional affixes are needed.
+        if self.unit_options.style() != Style::Currency
+            && let IntlMathematicalValue::Finite(mut decimal) = value
+        {
+            return Ok(js_string!(
+                self.format_decimal(&mut decimal).write_to_string()
+            ));
+        }
+        Ok(parts_to_string(&self.partition_number_pattern(value)?))
+    }
+
+    fn format_decimal<'l>(&'l self, value: &'l mut Decimal) -> FormattedNumber<'l, impl Writeable> {
+        // TODO: Missing support from ICU4X for Percent/Unit formatting.
+        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
-
         self.formatter.format(value)
+    }
+
+    /// [`PartitionNumberPattern ( numberFormat, x )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-partitionnumberpattern
+    fn partition_number_pattern(&self, value: IntlMathematicalValue) -> JsResult<Vec<NumberPart>> {
+        let mut parts = if let IntlMathematicalValue::Finite(mut decimal) = value {
+            let mut collector = PartsCollector {
+                kind: "literal",
+                parts: Vec::new(),
+            };
+            self.format_decimal(&mut decimal)
+                .write_to_parts(&mut collector)
+                .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+            collector.parts
+        } else {
+            let mut parts = Vec::new();
+            let nan = matches!(value, IntlMathematicalValue::NaN);
+            if matches!(value, IntlMathematicalValue::NegativeInfinity) {
+                if self.sign_display != SignDisplay::Never {
+                    parts.push(NumberPart::new("minusSign", "-"));
+                }
+            } else if self.sign_display == SignDisplay::Always
+                || (!nan && self.sign_display == SignDisplay::ExceptZero)
+            {
+                parts.push(NumberPart::new("plusSign", "+"));
+            }
+            parts.push(if nan {
+                NumberPart::new("nan", "NaN")
+            } else {
+                NumberPart::new("infinity", "∞")
+            });
+            parts
+        };
+
+        if let UnitFormatOptions::Currency {
+            currency, display, ..
+        } = self.unit_options
+        {
+            // TODO: Replace the fallback symbols and patterns with ICU4X currency data.
+            let code = currency.as_str();
+            let symbol = match display {
+                CurrencyDisplay::Symbol | CurrencyDisplay::NarrowSymbol => match code {
+                    "USD" => "$",
+                    "EUR" => "€",
+                    "GBP" => "£",
+                    "JPY" => "¥",
+                    _ => code,
+                },
+                CurrencyDisplay::Code | CurrencyDisplay::Name => code,
+            };
+            let currency = NumberPart::new("currency", symbol);
+            if self.currency_is_suffix() {
+                parts.push(NumberPart::new("literal", "\u{a0}"));
+                parts.push(currency);
+            } else {
+                let index = usize::from(parts.first().is_some_and(NumberPart::is_sign));
+                parts.insert(index, currency);
+                if symbol == code {
+                    parts.insert(index + 1, NumberPart::new("literal", "\u{a0}"));
+                }
+            }
+        }
+        Ok(parts)
+    }
+
+    fn currency_is_suffix(&self) -> bool {
+        matches!(self.locale.id.language.as_str(), "de" | "es" | "fr")
+            || self.locale.id == icu_locale::langid!("pt-PT")
     }
 }
 
@@ -186,6 +335,12 @@ impl IntrinsicObject for NumberFormat {
             )
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
             .method(Self::format_to_parts, js_string!("formatToParts"), 1)
+            .method(Self::format_range, js_string!("formatRange"), 2)
+            .method(
+                Self::format_range_to_parts,
+                js_string!("formatRangeToParts"),
+                2,
+            )
             .build();
     }
 
@@ -200,7 +355,7 @@ impl BuiltInObject for NumberFormat {
 
 impl BuiltInConstructor for NumberFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 5;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 7;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -356,12 +511,12 @@ impl NumberFormat {
         // 15. Let style be numberFormat.[[Style]].
         // 16. If style is "currency", then
         let (min_fractional, max_fractional) = if unit_options.style() == Style::Currency {
-            // TODO: Missing support from ICU4X
             // a. Let currency be numberFormat.[[Currency]].
             // b. Let cDigits be CurrencyDigits(currency).
             // c. Let mnfdDefault be cDigits.
             // d. Let mxfdDefault be cDigits.
-            return Err(JsNativeError::typ().with_message("unimplemented").into());
+            // CurrencyDigits defaults to two when currency data is unavailable.
+            (2, 2)
         } else {
             // 17. Else,
             (
@@ -617,10 +772,10 @@ impl NumberFormat {
                         let value = args.get_or_undefined(0);
 
                         // 4. Let x be ? ToIntlMathematicalValue(value).
-                        let mut x = to_intl_mathematical_value(value, context)?;
+                        let x = to_intl_mathematical_value(value, context)?;
 
                         // 5. Return FormatNumeric(nf, x).
-                        Ok(js_string!(nf.borrow().data().format(&mut x).write_to_string()).into())
+                        Ok(nf.borrow().data().format(x)?.into())
                     },
                     nf_clone,
                 ),
@@ -644,43 +799,12 @@ impl NumberFormat {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        #[derive(Debug, Clone)]
-        struct PartsCollector(Vec<(&'static str, String)>);
-
-        impl fmt::Write for PartsCollector {
-            // TODO: is this the correct way to catch literals?
-            fn write_str(&mut self, s: &str) -> fmt::Result {
-                self.0.push(("literal", String::from(s)));
-                Ok(())
-            }
-        }
-
-        impl PartsWrite for PartsCollector {
-            type SubPartsWrite = CoreWriteAsPartsWrite<String>;
-
-            fn with_part(
-                &mut self,
-                part: writeable::Part,
-                mut f: impl FnMut(&mut Self::SubPartsWrite) -> fmt::Result,
-            ) -> fmt::Result {
-                let mut string = CoreWriteAsPartsWrite(String::new());
-                f(&mut string)?;
-                if string.0.is_empty() || (part.category != "decimal") {
-                    return Ok(());
-                }
-
-                self.0.push((part.value, string.0));
-
-                Ok(())
-            }
-        }
-
         // 1. Let nf be the this value.
         // 2. Perform ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
         let nf = this.require_internal_slot::<Self>()?;
 
         // 3. Let x be ? ToIntlMathematicalValue(value).
-        let mut x = to_intl_mathematical_value(args.get_or_undefined(0), context)?;
+        let x = to_intl_mathematical_value(args.get_or_undefined(0), context)?;
 
         // 4. Return FormatNumericToParts(nf, x).
         //
@@ -688,20 +812,178 @@ impl NumberFormat {
         // <https://tc39.es/ecma402/#sec-formatnumbertoparts>
         //
         // 1. Let parts be PartitionNumberPattern(numberFormat, x).
-        let nf = nf.borrow();
-        let parts = nf.data().format(&mut x);
-        let mut collector = PartsCollector(Vec::new());
-        parts
-            .write_to_parts(&mut collector)
-            .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+        let parts = nf.borrow().data().partition_number_pattern(x)?;
+        Self::parts_to_array(parts, context)
+    }
 
+    /// [`Intl.NumberFormat.prototype.formatRange ( start, end )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.numberformat.prototype.formatrange
+    fn format_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        // 6. Return ? FormatNumericRange(nf, x, y).
+        let parts = Self::range_parts(this, args, context)?;
+        Ok(parts_to_string(&parts).into())
+    }
+
+    /// [`Intl.NumberFormat.prototype.formatRangeToParts ( start, end )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.numberformat.prototype.formatrangetoparts
+    fn format_range_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // 6. Return ? FormatNumericRangeToParts(nf, x, y).
+        let parts = Self::range_parts(this, args, context)?;
+        Self::parts_to_array(parts, context)
+    }
+
+    fn range_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<Vec<NumberPart>> {
+        // 1. Let nf be the this value.
+        // 2. Perform ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
+        let nf = this.require_internal_slot::<Self>()?;
+
+        // 3. If start is undefined or end is undefined, throw a TypeError exception.
+        let start = args.get_or_undefined(0);
+        let end = args.get_or_undefined(1);
+        if start.is_undefined() || end.is_undefined() {
+            return Err(js_error!(TypeError: "number range endpoints cannot be undefined"));
+        }
+
+        // 4. Let x be ? ToIntlMathematicalValue(start).
+        let x = to_intl_mathematical_value(start, context)?;
+        // 5. Let y be ? ToIntlMathematicalValue(end).
+        let y = to_intl_mathematical_value(end, context)?;
+
+        // 1. Let parts be ? PartitionNumberRangePattern(numberFormat, x, y).
+        nf.borrow().data().partition_number_range_pattern(x, y)
+    }
+
+    /// [`PartitionNumberRangePattern ( numberFormat, x, y )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-partitionnumberrangepattern
+    fn partition_number_range_pattern(
+        &self,
+        x: IntlMathematicalValue,
+        y: IntlMathematicalValue,
+    ) -> JsResult<Vec<NumberPart>> {
+        // 1. If x is not-a-number or y is not-a-number, throw a RangeError exception.
+        if matches!(x, IntlMathematicalValue::NaN) || matches!(y, IntlMathematicalValue::NaN) {
+            return Err(js_error!(RangeError: "number range endpoints cannot be NaN"));
+        }
+
+        // 2. Let xResult be PartitionNumberPattern(numberFormat, x).
+        let mut start = self.partition_number_pattern(x)?;
+        // 3. Let yResult be PartitionNumberPattern(numberFormat, y).
+        let mut end = self.partition_number_pattern(y)?;
+
+        // TODO: ICU4X does not yet expose CLDR range patterns or approximately signs.
+        let (separator, approximately) = match self.locale.id.language.as_str() {
+            "pt" if self.locale.id == icu_locale::langid!("pt-PT") => (" - ", "~"),
+            "de" => ("–", "≈"),
+            "fr" => ("–", "≃"),
+            "ja" => ("～", "約"),
+            "es" | "zh" => ("-", "~"),
+            "ko" => ("~", "~"),
+            _ => ("–", "~"),
+        };
+
+        // 4. If FormatNumeric(numberFormat, x) is FormatNumeric(numberFormat, y), then
+        // Compare the formatted values after rounding and sign display.
+        if start
+            .iter()
+            .flat_map(|p| p.value.bytes())
+            .eq(end.iter().flat_map(|p| p.value.bytes()))
+        {
+            // a. Let approximateResult be FormatApproximately(numberFormat, xResult).
+            start.insert(0, NumberPart::new("approximatelySign", approximately));
+            // b. For each element part of approximateResult, set part.[[Source]] to "shared".
+            for part in &mut start {
+                part.source = Some("shared");
+            }
+            // c. Return approximateResult.
+            return Ok(start);
+        }
+
+        // 5-6. Append the parts of xResult with [[Source]] "startRange".
+        for part in &mut start {
+            part.source = Some("startRange");
+        }
+        // 9. Append the parts of yResult with [[Source]] "endRange".
+        for part in &mut end {
+            part.source = Some("endRange");
+        }
+
+        // 10. Fold CollapseNumberRange into the choice of separator and shared affixes.
+        let spaced = Self::collapse_number_range(&mut start, &mut end);
+
+        // 7-8. Append the range separator as a shared literal.
+        let mut separator = NumberPart::new("literal", separator);
+        if spaced && !separator.value.starts_with(' ') {
+            separator.value = format!(" {} ", separator.value);
+        }
+        separator.source = Some("shared");
+        start.push(separator);
+        start.extend(end);
+        Ok(start)
+    }
+
+    /// [`CollapseNumberRange`][spec]. Returns whether the separator needs spaces.
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-collapsenumberrange
+    fn collapse_number_range(start: &mut Vec<NumberPart>, end: &mut Vec<NumberPart>) -> bool {
+        let sign = |parts: &[NumberPart]| parts.first().filter(|p| p.is_sign()).map(|p| p.kind);
+        let has_currency = start.iter().any(|p| p.kind == "currency");
+        if !has_currency || sign(start) != sign(end) {
+            return has_currency || sign(start).is_some();
+        }
+
+        // Collapse matching currency affixes as a unit, including the sign.
+        // Keep a single currency symbol on both endpoints.
+        let same_affix = |(a, b): &(&NumberPart, &NumberPart)| {
+            (a.is_sign() || matches!(a.kind, "currency" | "literal"))
+                && a.kind == b.kind
+                && a.value == b.value
+        };
+        let prefix = start.iter().zip(end.iter()).take_while(same_affix).count();
+        let suffix = start
+            .iter()
+            .rev()
+            .zip(end.iter().rev())
+            .take_while(same_affix)
+            .count();
+        if prefix + suffix <= 1 {
+            return true;
+        }
+        start.truncate(start.len() - suffix);
+        for part in end.iter_mut().rev().take(suffix) {
+            part.source = Some("shared");
+        }
+        for part in start.iter_mut().take(prefix) {
+            part.source = Some("shared");
+        }
+        end.drain(..prefix);
+        false
+    }
+
+    /// Shared steps of `FormatNumericToParts` and `FormatNumericRangeToParts`.
+    fn parts_to_array(parts: Vec<NumberPart>, context: &mut Context) -> JsResult<JsValue> {
         // 2. Let result be ! ArrayCreate(0).
         let result = JsArray::new(context)?;
 
         // 3. Let n be 0.
         // 4. For each Record { [[Type]], [[Value]] } part of parts, do
         //     e. Set n to n + 1.
-        for (n, (typ, value)) in collector.0.into_iter().enumerate() {
+        for (n, part) in parts.into_iter().enumerate() {
+            let NumberPart {
+                kind,
+                value,
+                source,
+            } = part;
             // a. Let partObj be OrdinaryObjectCreate(%Object.prototype%).
             let part_obj = context
                 .intrinsics()
@@ -710,12 +992,22 @@ impl NumberFormat {
                 .create(OrdinaryObject, vec![]);
             // b. Perform ! CreateDataPropertyOrThrow(partObj, "type", part.[[Type]]).
             part_obj
-                .create_data_property_or_throw(js_string!("type"), JsString::from(typ), context)
+                .create_data_property_or_throw(js_string!("type"), JsString::from(kind), context)
                 .js_expect("cannot fail to create property on new ordinary object")?;
             // c. Perform ! CreateDataPropertyOrThrow(partObj, "value", part.[[Value]]).
             part_obj
                 .create_data_property_or_throw(js_string!("value"), JsString::from(value), context)
                 .js_expect("cannot fail to create property on new ordinary object")?;
+            // FormatNumericRangeToParts also creates the "source" property.
+            if let Some(source) = source {
+                part_obj
+                    .create_data_property_or_throw(
+                        js_string!("source"),
+                        JsString::from(source),
+                        context,
+                    )
+                    .js_expect("cannot fail to create property on new ordinary object")?;
+            }
             // d. Perform ! CreateDataPropertyOrThrow(result, ! ToString(𝔽(n)), partObj).
             result
                 .create_data_property_or_throw(n, part_obj, context)
@@ -965,19 +1257,20 @@ fn unwrap_number_format(nf: &JsValue, context: &mut Context) -> JsResult<JsObjec
 /// Abstract operation [`ToIntlMathematicalValue ( value )`][spec].
 ///
 /// [spec]: https://tc39.es/ecma402/#sec-tointlmathematicalvalue
-pub(crate) fn to_intl_mathematical_value(
+fn to_intl_mathematical_value(
     value: &JsValue,
     context: &mut Context,
-) -> JsResult<Decimal> {
+) -> JsResult<IntlMathematicalValue> {
     // 1. Let primValue be ? ToPrimitive(value, number).
     let prim_value = value.to_primitive(context, PreferredType::Number)?;
 
-    // TODO: Add support in `Decimal` for infinity and NaN, which
-    // should remove the returned errors.
-    match prim_value.variant() {
+    let x = match prim_value.variant() {
         // 2. If Type(primValue) is BigInt, return ℝ(primValue).
-        JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_string())
-            .map_err(|err| JsNativeError::range().with_message(err.to_string()).into()),
+        JsVariant::BigInt(bi) => {
+            return Decimal::try_from_str(&bi.to_string())
+                .map(IntlMathematicalValue::Finite)
+                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into());
+        }
         // 3. If Type(primValue) is String, then
         //     a. Let str be primValue.
         JsVariant::String(s) => {
@@ -991,32 +1284,38 @@ pub(crate) fn to_intl_mathematical_value(
             //     c. If rounded is +∞𝔽, return positive-infinity.
             //     d. If rounded is +0𝔽 and intlMV < 0, return negative-zero.
             //     e. If rounded is +0𝔽, return 0.
-            js_string_to_fixed_decimal(&s).ok_or_else(|| {
-                JsNativeError::syntax()
-                    .with_message("could not parse the provided string")
-                    .into()
-            })
+            // Only use the rounded Number to classify non-finite values and signed zero.
+            // For finite, non-zero strings, retain all digits of the original literal.
+            let rounded = s.to_number();
+            if rounded.is_finite() && rounded != 0.0 {
+                return Ok(js_string_to_fixed_decimal(&s)
+                    .map_or(IntlMathematicalValue::NaN, IntlMathematicalValue::Finite));
+            }
+            rounded
         }
-        // 4. Else,
-        _ => {
-            // a. Let x be ? ToNumber(primValue).
-            // b. If x is -0𝔽, return negative-zero.
-            // c. Let str be Number::toString(x, 10).
-            let x = prim_value.to_number(context)?;
+        // 4. Else, let x be ? ToNumber(primValue).
+        _ => prim_value.to_number(context)?,
+    };
 
+    Ok(if x.is_nan() {
+        IntlMathematicalValue::NaN
+    } else if x == f64::INFINITY {
+        IntlMathematicalValue::PositiveInfinity
+    } else if x == f64::NEG_INFINITY {
+        IntlMathematicalValue::NegativeInfinity
+    } else {
+        IntlMathematicalValue::Finite(
             Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
-                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into())
-        }
-    }
+                .map_err(|err| JsNativeError::range().with_message(err.to_string()))?,
+        )
+    })
 }
 
 /// Abstract operation [`StringToNumber ( str )`][spec], but specialized for the conversion
 /// to a `FixedDecimal`.
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-stringtonumber
-// TODO: Introduce `Infinity` and `NaN` to `Decimal` to make this operation
-// infallible.
-pub(crate) fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
+fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
     // 1. Let text be ! StringToCodePoints(str).
     // 2. Let literal be ParseText(text, StringNumericLiteral).
     let Ok(string) = string.trim().to_std_string() else {
