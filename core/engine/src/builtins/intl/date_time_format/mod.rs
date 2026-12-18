@@ -13,10 +13,7 @@ use crate::{
     Context, JsArgs, JsData, JsExpect, JsResult, JsString, JsValue, NativeFunction,
     builtins::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, OrdinaryObject,
-        date::utils::{
-            date_from_time, hour_from_time, min_from_time, month_from_time, ms_from_time,
-            sec_from_time, time_clip, year_from_time,
-        },
+        date::utils::time_clip,
         intl::{
             Service,
             date_time_format::options::{
@@ -44,7 +41,7 @@ use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime,
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
-    input::{Date, DateTime, Time, TimeZone, UtcOffset},
+    input::{DateTime, TimeZone, UtcOffset},
     preferences::HourCycle as IcuHourCycle,
     range::{DateRangeFormatter, FormattedDateRange},
 };
@@ -513,65 +510,6 @@ impl DateTimeFormat {
         // 6. Return options.
         dtf_object.borrow_mut().data_mut().resolved_options = Some(result.clone());
         Ok(result.into())
-    }
-}
-
-// Represents a ISO8601 ToLocalTime Record
-//
-// https://tc39.es/ecma402/#sec-datetimeformat-tolocaltime-records
-struct ToLocalTime {
-    year: i32,
-    month: u8,
-    day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
-    subsecond: u32,
-}
-
-impl ToLocalTime {
-    // NOTE (nekevss): we may need to adjust the below steps.
-    //
-    // The core problem is how to adopt the spec steps while also
-    // acting as a proper intermediate between built-ins and ICU4X.
-    /// The below steps are adapted from 11.5.6 and 11.5.12
-    pub(crate) fn from_local_epoch_nanoseconds(epoch_nanoseconds: i128) -> Self {
-        // We convert back to milliseconds: 𝔽(floor(tz / 10**6))
-        let t = epoch_nanoseconds.div_euclid(1_000_000) as f64;
-
-        // 11.5.5, Step 12. Return ToLocalTime record values
-        // Also see, 11.5.12
-        let year = year_from_time(t);
-        let month = month_from_time(t);
-        let day = date_from_time(t);
-        let hour = hour_from_time(t);
-        let minute = min_from_time(t);
-        let second = sec_from_time(t);
-        let ms = u32::from(ms_from_time(t));
-
-        // 11.5.5, Step 15.f.v. If p is "month", set v to v + 1.
-        let month = month + 1; // This month is zero based (0-11)
-
-        Self {
-            year,
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            subsecond: ms * 1_000_000,
-        }
-    }
-
-    pub(crate) fn to_formattable_datetime(&self) -> JsResult<DateTime<Iso>> {
-        Ok(DateTime {
-            date: Date::try_new_iso(self.year, self.month, self.day)
-                .ok()
-                .js_expect("TimeClip ensures valid range.")?,
-            time: Time::try_new(self.hour, self.minute, self.second, self.subsecond)
-                .ok()
-                .js_expect("valid values")?,
-        })
     }
 }
 
@@ -1116,15 +1054,17 @@ fn to_local_time(
     // 5. Else,
     // a. Return a ToLocalTime Record with the fields calculated from tz for the given calendar.
     //    The calculations should use best available information about the specified calendar.
-    let fields = ToLocalTime::from_local_epoch_nanoseconds(tz);
-    let dt = fields.to_formattable_datetime()?;
-    let tz_info = dtf.time_zone.to_time_zone_info();
-    let tz_info_at_time = tz_info.at_date_time(dt);
-    Ok(ZonedDateTime {
-        date: dt.date,
-        time: dt.time,
-        zone: tz_info_at_time,
-    })
+    // ICU's epoch constructor covers the full TimeClip range, including years outside
+    // Date::try_new_iso's ±9999 limit. The offset is already included in tz.
+    let ZonedDateTime { date, time, .. } = ZonedDateTime::from_epoch_milliseconds_and_utc_offset(
+        tz.div_euclid(1_000_000) as i64,
+        UtcOffset::zero(),
+    );
+    let zone = dtf
+        .time_zone
+        .to_time_zone_info()
+        .at_date_time(DateTime { date, time });
+    Ok(ZonedDateTime { date, time, zone })
 }
 
 #[derive(Debug, Clone, Copy)]
