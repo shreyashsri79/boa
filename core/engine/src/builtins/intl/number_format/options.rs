@@ -244,6 +244,10 @@ pub(crate) struct Currency {
 }
 
 impl Currency {
+    pub(super) fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+
     pub(crate) fn to_js_string(self) -> JsString {
         let bytes = self.inner.as_bytes();
         js_string!(&[
