@@ -1,0 +1,49 @@
+diff --git a/core/engine/src/builtins/intl/number_format/tests.rs b/core/engine/src/builtins/intl/number_format/tests.rs
+index 55f49bba..1b617c9b 100644
+--- a/core/engine/src/builtins/intl/number_format/tests.rs
++++ b/core/engine/src/builtins/intl/number_format/tests.rs
+@@ -39,3 +39,44 @@ fn u16_to_rounding_increment_rainy_day() {
+         assert!(RoundingIncrement::from_u16(num).is_none());
+     }
+ }
++
++#[cfg(feature = "intl_bundled")]
++#[test]
++fn format_unit() {
++    use crate::{TestAction, js_string, run_test_actions};
++
++    run_test_actions([
++        TestAction::run(indoc::indoc! {"
++            const options = { style: 'unit', unit: 'kilometer-per-hour', unitDisplay: 'long' };
++            const en = new Intl.NumberFormat('en-US', options);
++            const ko = new Intl.NumberFormat('ko-KR', options);
++        "}),
++        TestAction::assert_eq("en.format(1.0001)", js_string!("1 kilometer per hour")),
++        TestAction::assert_eq("en.format(-2)", js_string!("-2 kilometers per hour")),
++        TestAction::assert_eq("ko.format(-0)", js_string!("시속 -0킬로미터")),
++        TestAction::assert_eq(
++            "ko.formatToParts(-0).map(p => p.type + '=' + p.value).join('|')",
++            js_string!("unit=시속|literal= |minusSign=-|integer=0|unit=킬로미터"),
++        ),
++    ]);
++}
++
++#[cfg(feature = "intl_bundled")]
++#[test]
++fn percent_style_and_unit() {
++    use crate::{TestAction, js_string, run_test_actions};
++
++    run_test_actions([
++        TestAction::run(indoc::indoc! {"
++            const style = new Intl.NumberFormat('en', { style: 'percent' });
++            const unit = new Intl.NumberFormat('en', { style: 'unit', unit: 'percent' });
++        "}),
++        TestAction::assert_eq("style.format(0.125)", js_string!("13%")),
++        TestAction::assert_eq("unit.format(0.125)", js_string!("0.125%")),
++        TestAction::assert_eq(
++            "style.formatToParts(123).map(p => p.type).join(',')",
++            js_string!("integer,group,integer,percentSign"),
++        ),
++        TestAction::assert_eq("unit.formatToParts(123).at(-1).type", js_string!("unit")),
++    ]);
++}
