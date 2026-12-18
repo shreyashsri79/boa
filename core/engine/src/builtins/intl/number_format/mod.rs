@@ -1,4 +1,4 @@
-use std::{cell::Cell, fmt};
+use std::{borrow::Cow, cell::Cell, fmt};
 
 use boa_gc::{Finalize, Trace, custom_trace};
 use fixed_decimal::{Decimal, FloatPrecision, Sign, SignDisplay};
@@ -86,12 +86,101 @@ impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
         }
     }
 
-    fn write_to_string(&self) -> std::borrow::Cow<'_, str> {
+    fn write_to_string(&self) -> Cow<'_, str> {
         match self {
             FormattedNumber::Decimal(d) => d.write_to_string(),
             FormattedNumber::Compact(c) => c.write_to_string(),
             FormattedNumber::NonFinite(n) => n.write_to_string(),
         }
+    }
+}
+
+fn is_traditional_chinese(locale: &Locale) -> bool {
+    let id = &locale.id;
+    id.language.as_str() == "zh"
+        && match id.script {
+            Some(script) => script.as_str() == "Hant",
+            None => id
+                .region
+                .is_some_and(|r| matches!(r.as_str(), "TW" | "HK" | "MO")),
+        }
+}
+
+fn percent_separator(locale: &Locale) -> &'static str {
+    if locale.id.language.as_str() == "de" {
+        "\u{a0}"
+    } else {
+        ""
+    }
+}
+
+// TODO: Use ICU4X unit patterns once they are available in the data provider.
+struct UnitPattern {
+    prefix: &'static str,
+    separator: &'static str,
+    suffix: Cow<'static, str>,
+}
+
+impl Unit {
+    fn pattern(&self, locale: &Locale, display: UnitDisplay, singular: bool) -> UnitPattern {
+        let language = locale.id.language.as_str();
+        let separator = match (language, display) {
+            ("ko" | "zh", UnitDisplay::Short) => "",
+            (_, UnitDisplay::Narrow) if language != "de" => "",
+            _ => " ",
+        };
+        let denominator = self.denominator.map(|unit| unit.name);
+        let (prefix, separator, suffix) = match (self.numerator.name, denominator, display) {
+            ("kilometer", Some("hour"), _) => match (language, display) {
+                ("de", UnitDisplay::Long) => ("", " ", "Kilometer pro Stunde".into()),
+                ("ja", UnitDisplay::Long) => ("時速", " ", "キロメートル".into()),
+                ("ko", UnitDisplay::Long) => ("시속", "", "킬로미터".into()),
+                ("zh", width) => match (is_traditional_chinese(locale), width) {
+                    (true, UnitDisplay::Long) => ("每小時", " ", "公里".into()),
+                    (false, UnitDisplay::Long) => ("每小时", " ", "公里".into()),
+                    (true, _) => ("", separator, "公里/小時".into()),
+                    (false, _) => ("", separator, "公里/小时".into()),
+                },
+                (_, UnitDisplay::Long) => ("", separator, self.long_name(singular)),
+                _ => ("", separator, "km/h".into()),
+            },
+            (_, _, UnitDisplay::Long) => ("", separator, self.long_name(singular)),
+            ("percent", None, _) => ("", percent_separator(locale), "%".into()),
+            _ => {
+                let numerator = self.numerator.symbol;
+                let suffix = match self.denominator {
+                    Some(den) => format!("{numerator}/{}", den.symbol).into(),
+                    None => numerator.into(),
+                };
+                ("", separator, suffix)
+            }
+        };
+        UnitPattern {
+            prefix,
+            separator,
+            suffix,
+        }
+    }
+
+    fn long_name(&self, singular: bool) -> Cow<'static, str> {
+        let mut name: Cow<'_, str> = match (self.numerator.name, singular) {
+            ("celsius", true) => "degree Celsius".into(),
+            ("celsius", false) => "degrees Celsius".into(),
+            ("fahrenheit", true) => "degree Fahrenheit".into(),
+            ("fahrenheit", false) => "degrees Fahrenheit".into(),
+            ("fluid-ounce", true) => "fluid ounce".into(),
+            ("fluid-ounce", false) => "fluid ounces".into(),
+            ("mile-scandinavian", false) => "miles-scandinavian".into(),
+            ("percent", _) | (_, true) => self.numerator.name.into(),
+            ("foot", false) => "feet".into(),
+            ("inch", false) => "inches".into(),
+            (unit, false) => format!("{unit}s").into(),
+        };
+        if let Some(denominator) = self.denominator {
+            name += " per ";
+            name += denominator.name;
+        }
+        name
     }
 }
 
@@ -160,7 +249,7 @@ impl NumberFormat {
     /// [spec]: https://tc39.es/ecma402/#sec-formatnumber
     pub(crate) fn format(&self, value: impl Into<IntlMathematicalValue>) -> JsResult<JsString> {
         let mut value = value.into();
-        if self.unit_options.style() == Style::Currency {
+        if self.unit_options.style() != Style::Decimal {
             return Ok(parts_to_string(&self.partition_number_pattern(value)?));
         }
         Ok(js_string!(
@@ -169,7 +258,12 @@ impl NumberFormat {
     }
 
     fn format_decimal<'l>(&'l self, value: &'l mut Decimal) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Unit formatting.
+        // PartitionNumberPattern, step 5.a.ii. Scale before rounding and computing
+        // the compact exponent. The unit named "percent" leaves the value unchanged.
+        if matches!(self.unit_options, UnitFormatOptions::Percent) {
+            value.multiply_pow10(2);
+        }
+
         // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
         match &self.formatter {
@@ -214,14 +308,7 @@ impl NumberFormat {
 
         // ICU4X decimal symbols do not include NaN or infinity.
         let (kind, symbol) = if x.is_nan() {
-            let id = &self.locale.id;
-            let traditional = id.language.as_str() == "zh"
-                && match id.script {
-                    Some(script) => script.as_str() == "Hant",
-                    None => id
-                        .region
-                        .is_some_and(|r| matches!(r.as_str(), "TW" | "HK" | "MO")),
-                };
+            let traditional = is_traditional_chinese(&self.locale);
             ("nan", if traditional { "非數值" } else { "NaN" })
         } else {
             ("infinity", "∞")
@@ -817,6 +904,32 @@ impl NumberFormat {
         self.format_numeric(&mut x)
             .write_to_parts(&mut collector)
             .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+        // GetNumberFormatPattern uses the rounded value, including visible fraction digits.
+        if let UnitFormatOptions::Unit { unit, display } = &self.unit_options {
+            // English uses the singular for an absolute value of one with no visible fraction.
+            let singular = matches!(&x, IntlMathematicalValue::Finite(value)
+                if value.nonzero_magnitude_start() == 0
+                    && value.digit_at(0) == 1
+                    && *value.magnitude_range().start() == 0)
+                && !collector.parts.iter().any(|part| part.kind == "compact");
+            let pattern = unit.pattern(&self.locale, *display, singular);
+            if !pattern.prefix.is_empty() {
+                collector.parts.splice(
+                    0..0,
+                    [
+                        NumberPart::new("unit", pattern.prefix),
+                        NumberPart::new("literal", " "),
+                    ],
+                );
+            }
+            collector.push("literal", pattern.separator);
+            collector
+                .parts
+                .push(NumberPart::new("unit", pattern.suffix));
+        } else if matches!(self.unit_options, UnitFormatOptions::Percent) {
+            collector.push("literal", percent_separator(&self.locale));
+            collector.push("percentSign", "%");
+        }
         let mut parts = collector.parts;
 
         if let UnitFormatOptions::Currency {
@@ -940,7 +1053,12 @@ impl NumberFormat {
             .eq(end.iter().flat_map(|p| p.value.bytes()))
         {
             // a. Let approximateResult be FormatApproximately(numberFormat, xResult).
-            start.insert(0, NumberPart::new("approximatelySign", approximately));
+            // A unit prefix and its spacing precede the approximate number.
+            let index = start
+                .iter()
+                .take_while(|p| matches!(p.kind, "unit" | "literal"))
+                .count();
+            start.insert(index, NumberPart::new("approximatelySign", approximately));
             // b. For each element part of approximateResult, set part.[[Source]] to "shared".
             for part in &mut start {
                 part.source = Some("shared");
@@ -959,7 +1077,7 @@ impl NumberFormat {
         }
 
         // 10. Fold CollapseNumberRange into the choice of separator and shared affixes.
-        let spaced = Self::collapse_number_range(&mut start, &mut end);
+        let spaced = self.collapse_number_range(&mut start, &mut end);
 
         // 7-8. Append the range separator as a shared literal.
         let mut separator = NumberPart::new("literal", separator);
@@ -975,19 +1093,43 @@ impl NumberFormat {
     /// [`CollapseNumberRange`][spec]. Returns whether the separator needs spaces.
     ///
     /// [spec]: https://tc39.es/ecma402/#sec-collapsenumberrange
-    fn collapse_number_range(start: &mut Vec<NumberPart>, end: &mut Vec<NumberPart>) -> bool {
-        let sign = |parts: &[NumberPart]| parts.first().filter(|p| p.is_sign()).map(|p| p.kind);
-        let has_currency = start.iter().any(|p| p.kind == "currency");
-        if !has_currency || sign(start) != sign(end) {
-            return has_currency || sign(start).is_some();
-        }
+    fn collapse_number_range(
+        &self,
+        start: &mut Vec<NumberPart>,
+        end: &mut Vec<NumberPart>,
+    ) -> bool {
+        let sign = |parts: &[NumberPart]| parts.iter().find(|p| p.is_sign()).map(|p| p.kind);
+        let shared_unit = match &self.unit_options {
+            UnitFormatOptions::Decimal => return sign(start).is_some(),
+            UnitFormatOptions::Unit { unit, display }
+                if end.last().is_some_and(|part| part.value != "%") =>
+            {
+                // A range uses the plural even if the last endpoint is one.
+                if *display == UnitDisplay::Long
+                    && let Some(suffix) = end.last_mut()
+                {
+                    suffix.value = unit
+                        .pattern(&self.locale, *display, false)
+                        .suffix
+                        .into_owned();
+                }
+                true
+            }
+            _ if sign(start) != sign(end) => return true,
+            _ => false,
+        };
 
-        // Collapse matching currency affixes as a unit, including the sign.
-        // Keep a single currency symbol on both endpoints.
+        // Unit names can differ by plural form. Keep each number's own sign.
+        // Currency and percent symbols collapse with a matching sign or spacing.
         let same_affix = |(a, b): &(&NumberPart, &NumberPart)| {
-            (a.is_sign() || matches!(a.kind, "currency" | "literal"))
-                && a.kind == b.kind
-                && a.value == b.value
+            if a.kind != b.kind {
+                return false;
+            }
+            match a.kind {
+                "unit" => true,
+                "currency" | "percentSign" | "literal" => a.value == b.value,
+                _ => !shared_unit && a.is_sign() && a.value == b.value,
+            }
         };
         let prefix = start.iter().zip(end.iter()).take_while(same_affix).count();
         let suffix = start
@@ -996,9 +1138,10 @@ impl NumberFormat {
             .zip(end.iter().rev())
             .take_while(same_affix)
             .count();
-        if prefix + suffix <= 1 {
+        if !shared_unit && prefix + suffix <= 1 {
             return true;
         }
+        let spaced = shared_unit && (sign(start).is_some() || sign(end).is_some());
         start.truncate(start.len() - suffix);
         for part in end.iter_mut().rev().take(suffix) {
             part.source = Some("shared");
@@ -1007,7 +1150,7 @@ impl NumberFormat {
             part.source = Some("shared");
         }
         end.drain(..prefix);
-        false
+        spaced
     }
 
     /// Shared steps of `FormatNumericToParts` and `FormatNumericRangeToParts`.
