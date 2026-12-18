@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::{TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, TestAction, js_string, run_test_actions};
 
 // Intl.DateTimeFormat tests
 
@@ -63,6 +63,41 @@ fn dtf_basic() {
             let result = formatter.format(date);
         "}),
         TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 14:23:16'", true),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_time_clip_boundaries() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const limit = 8.64e15;
+            const dtf = new Intl.DateTimeFormat('en-GB', {
+                dateStyle: 'long',
+                timeZone: 'UTC',
+            });
+            const local = new Intl.DateTimeFormat('en-GB', {
+                day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+                fractionalSecondDigits: 3, timeZone: '-01:00',
+            });
+        "}),
+        TestAction::assert_eq("dtf.format(-limit)", js_string!("20 April 271822 BC")),
+        TestAction::assert_eq(
+            "dtf.formatToParts(limit).find(part => part.type === 'year').value",
+            js_string!("275760"),
+        ),
+        TestAction::assert("dtf.formatRange(-limit, limit).includes('275760')"),
+        TestAction::assert_eq("local.format(-limit + 1)", js_string!("19, 23:00:00.001")),
+        TestAction::assert_native_error(
+            "dtf.format(-limit - 1)",
+            JsNativeErrorKind::Range,
+            "formatted date cannot be NaN",
+        ),
+        TestAction::assert_native_error(
+            "dtf.formatRange(0, limit + 1)",
+            JsNativeErrorKind::Range,
+            "formatted end date cannot be NaN",
+        ),
     ]);
 }
 
