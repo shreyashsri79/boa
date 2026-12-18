@@ -40,7 +40,10 @@ use crate::{
 };
 
 use boa_gc::{Finalize, Trace};
-use icu_calendar::{Iso, preferences::CalendarAlgorithm};
+use icu_calendar::{
+    Calendar, Iso,
+    preferences::{CalendarAlgorithm, HijriCalendarAlgorithm},
+};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime,
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
@@ -872,20 +875,33 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    let mut formatter_prefs = DateTimeFormatterPreferences::from(&resolved_locale);
+    let use_hijri_fallback = matches!(
+        intl_options.preferences.calendar_algorithm,
+        Some(CalendarAlgorithm::Hijri(
+            None | Some(HijriCalendarAlgorithm::Rgsa)
+        ))
+    );
+    if use_hijri_fallback {
+        formatter_prefs.calendar_algorithm = intl_options.preferences.calendar_algorithm;
+    }
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_prefs,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
     let range_formatter = DateRangeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_prefs,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
+    if use_hijri_fallback {
+        intl_options.preferences.calendar_algorithm = formatter.calendar().calendar_algorithm();
+    }
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
