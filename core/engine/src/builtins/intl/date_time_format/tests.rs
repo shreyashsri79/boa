@@ -1,8 +1,60 @@
 use indoc::indoc;
 
-use crate::{TestAction, run_test_actions};
+use crate::{TestAction, js_string, run_test_actions};
 
 // Intl.DateTimeFormat tests
+
+#[test]
+fn dtf_minute_second_precision() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const time = Date.UTC(2020, 0, 1, 13, 2, 3, 567);
+            const formatter = fractionalSecondDigits => new Intl.DateTimeFormat('en', {
+                timeZone: 'UTC', minute: 'numeric', second: 'numeric', fractionalSecondDigits
+            });
+        "}),
+        TestAction::assert_eq("formatter().format(time)", js_string!("02:03")),
+        TestAction::assert_eq("formatter(2).format(time)", js_string!("02:03.56")),
+        TestAction::assert_eq(
+            "formatter(2).formatToParts(time).map(p => p.type).join()",
+            js_string!("minute,literal,second,literal,fractionalSecond"),
+        ),
+        TestAction::assert_eq(
+            "formatter(2).formatRange(time, time + 1)",
+            js_string!("02:03.56"),
+        ),
+        TestAction::assert_eq(
+            "formatter(2).formatRange(time, time + 10)",
+            js_string!("02:03.56\u{2009}–\u{2009}02:03.57"),
+        ),
+    ]);
+}
+
+#[test]
+fn dtf_standalone_day_period() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const formatter = new Intl.DateTimeFormat('en', {
+                timeZone: 'UTC', dayPeriod: 'narrow'
+            });
+        "}),
+        TestAction::assert_eq(
+            "formatter.resolvedOptions().dayPeriod",
+            js_string!("narrow"),
+        ),
+        TestAction::assert_eq("formatter.format(12 * 3600000)", js_string!("n")),
+        TestAction::assert_eq(
+            "formatter.formatToParts(0).map(p => p.type).join()",
+            js_string!("dayPeriod"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.DateTimeFormat('en', {
+                timeZone: 'America/New_York', hour: 'numeric', dayPeriod: 'long'
+            }).format(0)",
+            js_string!("7 in the evening"),
+        ),
+    ]);
+}
 
 #[cfg(feature = "intl_bundled")]
 #[test]
