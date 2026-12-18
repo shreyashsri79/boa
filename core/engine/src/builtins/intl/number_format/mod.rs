@@ -3,9 +3,9 @@ use std::{cell::Cell, fmt};
 use boa_gc::{Finalize, Trace, custom_trace};
 use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
 use icu_decimal::{
-    CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
+    CompactDecimalFormatter, DecimalFormatter, FormattedDecimal,
     options::{DecimalFormatterOptions, GroupingStrategy},
-    preferences::NumberingSystem,
+    preferences::{CompactDecimalFormatterPreferences, NumberingSystem},
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
 };
 
@@ -158,7 +158,7 @@ impl NumberFormat {
 impl Service for NumberFormat {
     type LangMarker = DecimalSymbolsV1;
 
-    type Preferences = DecimalFormatterPreferences;
+    type Preferences = CompactDecimalFormatterPreferences;
 }
 
 impl IntrinsicObject for NumberFormat {
@@ -332,7 +332,7 @@ impl NumberFormat {
         let mut intl_options = IntlOptions {
             matcher,
             preferences: {
-                let mut prefs = DecimalFormatterPreferences::default();
+                let mut prefs = CompactDecimalFormatterPreferences::default();
                 prefs.numbering_system = numbering_system;
                 prefs
             },
@@ -492,7 +492,7 @@ impl NumberFormat {
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        (&intl_options.preferences).into(),
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -500,7 +500,7 @@ impl NumberFormat {
                 (NotationKind::Scientific, _) => Formatter::Scientific(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        (&intl_options.preferences).into(),
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -508,7 +508,7 @@ impl NumberFormat {
                 (NotationKind::Engineering, _) => Formatter::Engineering(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        (&intl_options.preferences).into(),
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -516,7 +516,7 @@ impl NumberFormat {
                 (NotationKind::Compact, CompactDisplay::Long) => Formatter::Compact {
                     inner: CompactDecimalFormatter::try_new_long_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options.into(),
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -525,7 +525,7 @@ impl NumberFormat {
                 (NotationKind::Compact, CompactDisplay::Short) => Formatter::Compact {
                     inner: CompactDecimalFormatter::try_new_short_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options.into(),
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
