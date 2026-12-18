@@ -20,7 +20,7 @@ use crate::{
         intl::{
             Service,
             date_time_format::options::{
-                FieldStyle, FormatMatcher, FormatOptions, SubsecondDigits,
+                DayPeriod, FieldStyle, FormatMatcher, FormatOptions, SubsecondDigits, TimePattern,
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
             options::{IntlOptions, coerce_options_to_object},
@@ -42,15 +42,17 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
-    DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime,
+    DateTimeFormatter, DateTimeFormatterPreferences,
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
     preferences::HourCycle as IcuHourCycle,
-    range::{DateRangeFormatter, FormattedDateRange},
+    provider::{pattern::GenericPatternItem, range_patterns::DatetimePatternsRangeGlueV1},
+    range::DateRangeFormatter,
 };
 use icu_decimal::preferences::NumberingSystem;
 use icu_decimal::provider::DecimalSymbolsV1;
 use icu_locale::{Locale, extensions::unicode::Value};
+use icu_provider::{DataIdentifierBorrowed, DataLocale, DataProvider, DataRequest};
 use icu_time::{
     TimeZoneInfo, ZonedDateTime,
     zone::{
@@ -59,7 +61,7 @@ use icu_time::{
     },
 };
 use timezone_provider::provider::TimeZoneId;
-use writeable::{PartsWrite, Writeable, adapters::CoreWriteAsPartsWrite};
+use writeable::{PartsWrite, Writeable};
 
 mod options;
 
@@ -92,6 +94,7 @@ pub(crate) struct DateTimeFormat {
     hour_cycle: Option<IcuHourCycle>,
     date_style: Option<FieldStyle>,
     time_style: Option<FieldStyle>,
+    time_pattern: Option<TimePattern>,
     fractional_second_digits: Option<SubsecondDigits>,
     time_zone: FormatTimeZone,
     fieldset: CompositeFieldSet,
@@ -487,6 +490,14 @@ impl DateTimeFormat {
                 options.property(js_string!("hour12"), hour12, Attribute::all());
             }
 
+            if let Some(TimePattern::DayPeriod(width, _)) = dtf.time_pattern {
+                options.property(
+                    js_string!("dayPeriod"),
+                    width.to_js_string(),
+                    Attribute::all(),
+                );
+            }
+
             // Per Table 15, fractionalSecondDigits is only reported when neither
             // dateStyle nor timeStyle is set; the constructor already guarantees this by
             // rejecting explicit component options alongside a style, so the value is
@@ -872,9 +883,15 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    let time_pattern = format_options.time_pattern();
+    let mut prefs = DateTimeFormatterPreferences::from(resolved_locale.clone());
+    if matches!(time_pattern, Some(TimePattern::DayPeriod(_, None))) {
+        // Obtain a localized period even in locales that default to a 24-hour clock.
+        prefs.hour_cycle = Some(IcuHourCycle::H12);
+    }
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        prefs,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
@@ -894,6 +911,7 @@ pub(crate) fn create_date_time_format(
         date_style,
         time_style,
         fractional_second_digits: format_options.fractional_second_digits(),
+        time_pattern,
         time_zone,
         fieldset,
         formatter,
@@ -912,13 +930,121 @@ pub(crate) fn format_date_time(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     // 1. Let parts be ? PartitionDateTimePattern(dateTimeFormat, x).
-    let parts = partition_date_time_pattern(dtf, timestamp, context)?;
+    let local = clipped_local_time(dtf, timestamp, context)?;
 
     // 2. Let result be the empty String.
     // 3. For each Record { [[Type]], [[Value]] } part of parts, do
     //        a. Set result to the string-concatenation of result and part.[[Value]].
     // 4. Return result.
-    Ok(JsString::from(parts.to_string()).into())
+    Ok(JsString::from(format_local_time(dtf, &local)?).into())
+}
+
+fn format_local_time(
+    dtf: &DateTimeFormat,
+    local: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+) -> JsResult<String> {
+    if dtf.time_pattern.is_none() {
+        return Ok(dtf.formatter.format(local).to_string());
+    }
+    Ok(collect_parts(dtf, local)?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect())
+}
+
+fn collect_parts(
+    dtf: &DateTimeFormat,
+    local: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+) -> JsResult<Vec<(&'static str, String)>> {
+    struct PartsCollector {
+        kind: &'static str,
+        parts: Vec<(&'static str, String)>,
+    }
+
+    impl fmt::Write for PartsCollector {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            if let Some((kind, text)) = self.parts.last_mut()
+                && *kind == self.kind
+            {
+                text.push_str(s);
+            } else if !s.is_empty() {
+                self.parts.push((self.kind, s.to_owned()));
+            }
+            Ok(())
+        }
+    }
+
+    impl PartsWrite for PartsCollector {
+        type SubPartsWrite = Self;
+
+        fn with_part(
+            &mut self,
+            part: writeable::Part,
+            mut f: impl FnMut(&mut Self) -> fmt::Result,
+        ) -> fmt::Result {
+            let parent = self.kind;
+            // ICU nests the decimal separator and fraction inside the second field.
+            self.kind = match part {
+                icu_decimal::parts::DECIMAL if parent == "second" => "literal",
+                icu_decimal::parts::FRACTION if parent == "second" => "fractionalSecond",
+                _ if part.category == "datetime" => part.value,
+                _ => parent,
+            };
+            f(self)?;
+            self.kind = parent;
+            Ok(())
+        }
+    }
+
+    let mut collector = PartsCollector {
+        kind: "literal",
+        parts: Vec::new(),
+    };
+    dtf.formatter
+        .format(local)
+        .write_to_parts(&mut collector)
+        .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+
+    let mut parts = collector.parts;
+    match dtf.time_pattern {
+        Some(TimePattern::MinuteSecond) => {
+            // Keep the localized digits and separators between the requested fields.
+            if let Some(start) = parts.iter().position(|p| p.0 == "minute") {
+                parts.drain(..start);
+            }
+            if let Some(end) = parts
+                .iter()
+                .rposition(|p| matches!(p.0, "second" | "fractionalSecond"))
+            {
+                parts.truncate(end + 1);
+            }
+        }
+        Some(TimePattern::DayPeriod(width, hour)) => {
+            if hour.is_none() {
+                parts.retain(|p| p.0 == "dayPeriod");
+            }
+            // ICU4X 2.3 omits flexible English names. Apply CLDR's English
+            // dayPeriods.xml rules at the displayed precision (hour).
+            if dtf.locale.id.language.as_str() == "en"
+                && let Some((_, period)) = parts.iter_mut().find(|p| p.0 == "dayPeriod")
+            {
+                match local.time.hour.number() {
+                    0..=11 => "in the morning",
+                    12 if matches!(width, DayPeriod::Narrow) => "n",
+                    12 => "noon",
+                    13..=17 => "in the afternoon",
+                    18..=20 => "in the evening",
+                    _ => "at night",
+                }
+                .clone_into(period);
+                if let Some((_, space)) = parts.iter_mut().find(|p| p.0 == "literal") {
+                    " ".clone_into(space);
+                }
+            }
+        }
+        None => {}
+    }
+    Ok(parts)
 }
 
 pub(crate) fn format_date_time_to_parts(
@@ -926,51 +1052,15 @@ pub(crate) fn format_date_time_to_parts(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<JsArray> {
-    #[derive(Debug, Clone)]
-    struct PartsCollector(Vec<(&'static str, String)>);
-
-    impl fmt::Write for PartsCollector {
-        // TODO: is this the correct way to catch literals?
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0.push(("literal", String::from(s)));
-            Ok(())
-        }
-    }
-
-    impl PartsWrite for PartsCollector {
-        type SubPartsWrite = CoreWriteAsPartsWrite<String>;
-
-        fn with_part(
-            &mut self,
-            part: writeable::Part,
-            mut f: impl FnMut(&mut Self::SubPartsWrite) -> fmt::Result,
-        ) -> fmt::Result {
-            let mut string = CoreWriteAsPartsWrite(String::new());
-            f(&mut string)?;
-            if string.0.is_empty() || (part.category != "datetime") {
-                return Ok(());
-            }
-
-            self.0.push((part.value, string.0));
-
-            Ok(())
-        }
-    }
-
-    // 1. Let parts be ? PartitionDateTimePattern(dateTimeFormat, x).
-    let parts = partition_date_time_pattern(dtf, timestamp, context)?;
-
-    let mut collector = PartsCollector(Vec::new());
-    parts
-        .write_to_parts(&mut collector)
-        .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+    let local = clipped_local_time(dtf, timestamp, context)?;
+    let parts = collect_parts(dtf, &local)?;
 
     // 2. Let result be ! ArrayCreate(0).
     let result = JsArray::new(context)?;
     // 3. Let n be 0.
     // 4. For each Record { [[Type]], [[Value]] } part of parts, do
     //     e. Set n to n + 1.
-    for (n, (typ, value)) in collector.0.into_iter().enumerate() {
+    for (n, (typ, value)) in parts.into_iter().enumerate() {
         // a. Let partObj be OrdinaryObjectCreate(%Object.prototype%).
         let part_obj = context
             .intrinsics()
@@ -998,11 +1088,11 @@ pub(crate) fn format_date_time_to_parts(
 /// [`PartitionDateTimePattern ( dateTimeFormat, x )`][spec]
 ///
 /// [spec]: https://tc39.es/ecma402/#sec-partitiondatetimepattern
-fn partition_date_time_pattern<'a>(
-    dtf: &'a DateTimeFormat,
+fn clipped_local_time(
+    dtf: &DateTimeFormat,
     timestamp: f64,
     context: &mut Context,
-) -> JsResult<FormattedDateTime<'a>> {
+) -> JsResult<ZonedDateTime<Iso, TimeZoneInfo<AtTime>>> {
     // 1. Set x to TimeClip(x).
     let x = time_clip(timestamp);
 
@@ -1020,14 +1110,8 @@ fn partition_date_time_pattern<'a>(
     //        a. Let pattern be format.[[pattern]].
     // 7. Let result be FormatDateTimePattern(dateTimeFormat, format, pattern, epochNanoseconds).
     //
-    // NOTE: `FormatDateTimePattern` is entirely handled in icu_datetime, and the only step
-    // we really do is
     // 12. Let localTime be ToLocalTime(epochNanoseconds, dateTimeFormat.[[Calendar]], dateTimeFormat.[[TimeZone]]).
-    //
-    // 8. Return result.
-    Ok(dtf
-        .formatter
-        .format(&to_local_time(dtf, epoch_ns, context)?))
+    to_local_time(dtf, epoch_ns, context)
 }
 
 // [`FormatDateTimeRange ( dateTimeFormat, x, y )`](https://tc39.es/ecma402/#sec-formatdatetimerange)
@@ -1044,15 +1128,15 @@ fn format_date_time_range(
     // 3. For each Record { [[Type]], [[Value]], [[Source]] } part of parts, do
     //        a. Set result to the string-concatenation of result and part.[[Value]].
     // 4. Return result.
-    Ok(JsString::from(parts.to_string()).into())
+    Ok(JsString::from(parts).into())
 }
 
-fn partition_date_time_range_pattern<'a>(
-    dtf: &'a DateTimeFormat,
+fn partition_date_time_range_pattern(
+    dtf: &DateTimeFormat,
     x: f64,
     y: f64,
     context: &mut Context,
-) -> JsResult<FormattedDateRange<'a>> {
+) -> JsResult<String> {
     // `PartitionDateTimeRangePattern ( dateTimeFormat, x, y )`
     // <https://tc39.es/ecma402/#sec-partitiondatetimerangepattern>
     // 1. Set x to TimeClip(x).
@@ -1079,9 +1163,39 @@ fn partition_date_time_range_pattern<'a>(
     let local_time_1 = to_local_time(dtf, x_epoch_ns, context)?;
     let local_time_2 = to_local_time(dtf, y_epoch_ns, context)?;
 
+    if dtf.time_pattern.is_some() {
+        // Compare at displayed precision and join distinct endpoints with the locale's fallback pattern.
+        let start = format_local_time(dtf, &local_time_1)?;
+        let end = format_local_time(dtf, &local_time_2)?;
+        if start == end {
+            return Ok(start);
+        }
+        let locale = DataLocale::from(&dtf.locale.id);
+        let glue = DataProvider::<DatetimePatternsRangeGlueV1>::load(
+            context.intl_provider(),
+            DataRequest {
+                id: DataIdentifierBorrowed::for_locale(&locale),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| js_error!(RangeError: "failed to load range pattern: {}", e))?;
+        let mut result = String::new();
+        for item in glue.payload.get().pattern.items.iter() {
+            match item {
+                GenericPatternItem::Placeholder(0) => result.push_str(&start),
+                GenericPatternItem::Placeholder(_) => result.push_str(&end),
+                GenericPatternItem::Literal(c) => result.push(c),
+            }
+        }
+        return Ok(result);
+    }
+
     // Steps 9 - 19 are handled by `format`.
     // 20. Return rangeResult.
-    Ok(dtf.range_formatter.format(&local_time_1, &local_time_2))
+    Ok(dtf
+        .range_formatter
+        .format(&local_time_1, &local_time_2)
+        .to_string())
 }
 
 // [`ToLocalTime ( epochNs, calendar, timeZoneIdentifier )`]

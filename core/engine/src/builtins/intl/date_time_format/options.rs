@@ -180,7 +180,7 @@ pub(super) struct FormatOptions {
     year: Option<Year>,                                // Y -> Maps to DateField
     month: Option<Month>,                              // M -> Maps to DateField
     day: Option<Day>,                                  // D -> Maps to DateField
-    day_period: Option<DayPeriod>,                     // a -> ???
+    day_period: Option<DayPeriod>,                     // Maps to TimePattern
     hour: Option<Hour>,                                // Maps to TimePrecision
     minute: Option<Minute>,                            // Maps to TimePrecision
     second: Option<Second>,                            // Maps to TimePrecision
@@ -228,6 +228,20 @@ impl FormatOptions {
 
     pub(super) fn fractional_second_digits(&self) -> Option<SubsecondDigits> {
         self.fractional_second_digits
+    }
+
+    /// Time-only patterns that ICU4X's hour-based field sets cannot express.
+    pub(super) fn time_pattern(&self) -> Option<TimePattern> {
+        if self.has_date_defaults() || self.era.is_some() || self.time_zone_name.is_some() {
+            return None;
+        }
+        match (self.hour, self.minute, self.second, self.day_period) {
+            (None, Some(_), Some(_), None) => Some(TimePattern::MinuteSecond),
+            (hour, None, None, Some(width)) if self.fractional_second_digits.is_none() => {
+                Some(TimePattern::DayPeriod(width, hour))
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn set_date_defaults(&mut self) {
@@ -332,8 +346,8 @@ impl FormatOptions {
             (_h, _m, _s, Some(digits)) => Some(TimePrecision::Subsecond(digits.into())),
             (_h, _m, Some(_s), None) => Some(TimePrecision::Second),
             (_h, Some(_m), None, None) => Some(TimePrecision::Minute),
-            (Some(_h), None, None, None) => Some(TimePrecision::Hour),
-            (None, None, None, None) => None,
+            (Some(_), None, None, None) => Some(TimePrecision::Hour),
+            (None, None, None, None) => self.time_pattern().map(|_| TimePrecision::Hour),
         }
     }
 
@@ -468,6 +482,12 @@ impl OptionType for Day {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(super) enum TimePattern {
+    MinuteSecond,
+    DayPeriod(DayPeriod, Option<Hour>),
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum DayPeriod {
     Narrow,
     Short,
@@ -475,6 +495,14 @@ pub(crate) enum DayPeriod {
 }
 
 impl DayPeriod {
+    pub(super) fn to_js_string(self) -> JsString {
+        match self {
+            Self::Long => js_string!("long"),
+            Self::Short => js_string!("short"),
+            Self::Narrow => js_string!("narrow"),
+        }
+    }
+
     pub(crate) fn to_length(self) -> Length {
         match self {
             Self::Long => Length::Long,
