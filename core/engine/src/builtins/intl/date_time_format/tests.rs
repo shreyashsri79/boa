@@ -103,6 +103,24 @@ fn dtf_time_clip_boundaries() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn dtf_resolved_ethiopian_calendars() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            function resolvedCalendar(calendar) {
+                return new Intl.DateTimeFormat('en', { calendar }).resolvedOptions().calendar;
+            }
+        "}),
+        TestAction::assert_eq("resolvedCalendar('ethioaa')", js_string!("ethioaa")),
+        TestAction::assert_eq(
+            "resolvedCalendar('ethiopic-amete-alem')",
+            js_string!("ethioaa"),
+        ),
+        TestAction::assert_eq("resolvedCalendar('ethiopic')", js_string!("ethiopic")),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn date_to_locale_string() {
     run_test_actions([
         TestAction::run(indoc! {"
