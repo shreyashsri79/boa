@@ -1,6 +1,33 @@
 use crate::builtins::intl::number_format::RoundingIncrement;
 use fixed_decimal::RoundingIncrement::*;
 
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn format_range() {
+    use crate::{TestAction, run_test_actions};
+
+    run_test_actions([
+        TestAction::run("const nf = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });"),
+        TestAction::assert("nf.formatRange(5n, 3n) === '5–3'"),
+        TestAction::assert(
+            "nf.formatRange('9007199254740992', '9007199254740993') === '9,007,199,254,740,992–9,007,199,254,740,993'",
+        ),
+        TestAction::assert("nf.formatRange(2.9, 3.1) === '~3'"),
+        TestAction::run("const parts = nf.formatRangeToParts(2.9, 3.1);"),
+        TestAction::assert("parts.every(p => p.source === 'shared')"),
+        TestAction::assert("parts.map(p => p.type).join() === 'approximatelySign,integer'"),
+        TestAction::run("const range = nf.formatRangeToParts(1234, Infinity);"),
+        TestAction::assert(
+            "range.map(p => p.type).join() === 'integer,group,integer,literal,infinity'",
+        ),
+        TestAction::assert(
+            "range.map(p => p.source).join() === 'startRange,startRange,startRange,shared,endRange'",
+        ),
+        TestAction::assert("range.map(p => p.value).join('') === nf.formatRange(1234, Infinity)"),
+        TestAction::assert_opaque_error("nf.formatRange(NaN, { valueOf() { throw 42; } })", 42),
+    ]);
+}
+
 #[test]
 fn u16_to_rounding_increment_sunny_day() {
     #[rustfmt::skip]
