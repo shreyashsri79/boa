@@ -45,6 +45,7 @@ use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime,
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
+    options::TimePrecision,
     preferences::HourCycle as IcuHourCycle,
     range::{DateRangeFormatter, FormattedDateRange},
 };
@@ -1079,9 +1080,36 @@ fn partition_date_time_range_pattern<'a>(
     let local_time_1 = to_local_time(dtf, x_epoch_ns, context)?;
     let local_time_2 = to_local_time(dtf, y_epoch_ns, context)?;
 
-    // Steps 9 - 19 are handled by `format`.
-    // 20. Return rangeResult.
-    Ok(dtf.range_formatter.format(&local_time_1, &local_time_2))
+    // Steps 9 - 16. ICU4X compares even the time fields omitted by the pattern.
+    // Give it identical endpoints to select the single-date pattern in that case.
+    let precision = dtf.formatter.to_field_set_builder().time_precision;
+    let end = if local_time_1.date == local_time_2.date
+        && same_time_at_precision(local_time_1.time, local_time_2.time, precision)
+    {
+        &local_time_1
+    } else {
+        &local_time_2
+    };
+
+    // Steps 17 - 20.
+    Ok(dtf.range_formatter.format(&local_time_1, end))
+}
+
+fn same_time_at_precision(start: Time, end: Time, precision: Option<TimePrecision>) -> bool {
+    match precision {
+        None => true,
+        _ if start.hour != end.hour => false,
+        Some(TimePrecision::Hour) => true,
+        _ if start.minute != end.minute => false,
+        Some(TimePrecision::Minute | TimePrecision::MinuteOptional) => true,
+        _ if start.second != end.second => false,
+        Some(TimePrecision::Second) => true,
+        Some(TimePrecision::Subsecond(digits)) => {
+            let divisor = 10_u32.pow(9 - u32::from(u8::from(digits)));
+            start.subsecond.number() / divisor == end.subsecond.number() / divisor
+        }
+        _ => start == end,
+    }
 }
 
 // [`ToLocalTime ( epochNs, calendar, timeZoneIdentifier )`]
