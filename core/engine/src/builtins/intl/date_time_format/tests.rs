@@ -116,3 +116,23 @@ fn dtf_ctor_observable_behavior() {
         TestAction::assert_eq("expected[1] === 'error-thrown'", true),
     ]);
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_format_range_time_precision() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const date = new Intl.DateTimeFormat('en', { timeZone: 'UTC', dateStyle: 'long' });
+            const minute = new Intl.DateTimeFormat('en', { timeZone: 'UTC', timeStyle: 'short' });
+            const fraction = new Intl.DateTimeFormat('en', {
+                timeZone: 'UTC', second: 'numeric', fractionalSecondDigits: 2
+            });
+        "}),
+        TestAction::assert("date.formatRange(0, 86_399_999) === date.format(0)"),
+        TestAction::assert("date.formatRange(0, 86_400_000) !== date.format(0)"),
+        TestAction::assert("minute.formatRange(0, 59_999) === minute.format(0)"),
+        TestAction::assert("minute.formatRange(0, 60_000) !== minute.format(0)"),
+        TestAction::assert("fraction.formatRange(120, 129) === fraction.format(120)"),
+        TestAction::assert("fraction.formatRange(129, 130) !== fraction.format(129)"),
+    ]);
+}
