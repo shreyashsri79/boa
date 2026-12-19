@@ -702,16 +702,49 @@ impl PlainTime {
     ///
     /// [spec]: https://tc39.es/proposal-temporal/#sec-temporal.plaintime.prototype.tolocalestring
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal/PlainTime/toLocaleString
-    fn to_locale_string(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        // TODO: Update for ECMA-402 compliance
+    #[cfg_attr(not(feature = "intl"), expect(unused_variables))]
+    fn to_locale_string(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         let time = this.require_internal_slot::<Self>()?;
 
-        let ixdtf = time
-            .borrow()
-            .data()
-            .inner
-            .to_ixdtf_string(ToStringRoundingOptions::default())?;
-        Ok(JsString::from(ixdtf).into())
+        #[cfg(feature = "intl")]
+        {
+            use crate::builtins::intl::date_time_format::{
+                FormatDefaults, FormatType, create_date_time_format,
+            };
+
+            let dtf = create_date_time_format(
+                args.get_or_undefined(0),
+                args.get_or_undefined(1),
+                FormatType::Time,
+                FormatDefaults::Time,
+                context,
+            )?;
+            dtf.format_plain_time(time.borrow().data(), context)
+        }
+
+        #[cfg(not(feature = "intl"))]
+        {
+            let ixdtf = time
+                .borrow()
+                .data()
+                .inner
+                .to_ixdtf_string(ToStringRoundingOptions::default())?;
+            Ok(JsString::from(ixdtf).into())
+        }
+    }
+
+    #[cfg(feature = "intl")]
+    pub(crate) fn to_icu_time(self) -> JsResult<icu_time::Time> {
+        let time = self.inner;
+        let nanos = u32::from(time.millisecond()) * 1_000_000
+            + u32::from(time.microsecond()) * 1_000
+            + u32::from(time.nanosecond());
+        icu_time::Time::try_new(time.hour(), time.minute(), time.second(), nanos)
+            .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())
     }
 
     /// 4.3.18 `Temporal.PlainTime.prototype.toJSON ( )`
