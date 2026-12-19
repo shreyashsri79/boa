@@ -89,6 +89,41 @@ fn date_to_locale_string() {
     ]);
 }
 
+#[cfg(feature = "temporal")]
+#[test]
+fn dtf_plain_date() {
+    use crate::{JsNativeErrorKind, js_string};
+
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const date = new Temporal.PlainDate(2021, 8, 4);
+            date.valueOf = () => { throw new Error('unexpected coercion'); };
+            const mixed = new Intl.DateTimeFormat('en-US', {
+                dateStyle: 'long', timeStyle: 'short', timeZone: 'Pacific/Apia'
+            });
+            const zoned = new Intl.DateTimeFormat('en-US', {
+                day: 'numeric', timeZoneName: 'long', timeZone: 'Pacific/Apia'
+            });
+        "}),
+        TestAction::assert_eq("mixed.format(date)", js_string!("August 4, 2021")),
+        TestAction::assert_eq("zoned.format(date)", js_string!("4")),
+        TestAction::assert_eq(
+            "zoned.formatToParts(date).map(p => p.type + '=' + p.value).join()",
+            js_string!("day=4"),
+        ),
+        TestAction::assert_native_error(
+            "new Intl.DateTimeFormat('en', { timeStyle: 'short' }).format(date)",
+            JsNativeErrorKind::Type,
+            "date format has no fields in common with PlainDate",
+        ),
+        TestAction::assert_native_error(
+            "mixed.formatToParts(date.withCalendar('buddhist'))",
+            JsNativeErrorKind::Range,
+            "calendar is incompatible with DateTimeFormat",
+        ),
+    ]);
+}
+
 #[cfg(feature = "intl_bundled")]
 #[test]
 fn dtf_ctor_observable_behavior() {
