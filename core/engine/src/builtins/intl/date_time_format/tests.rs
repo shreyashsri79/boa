@@ -116,3 +116,36 @@ fn dtf_ctor_observable_behavior() {
         TestAction::assert_eq("expected[1] === 'error-thrown'", true),
     ]);
 }
+
+#[test]
+fn dtf_hour_cycle() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const dtf = new Intl.DateTimeFormat('en-US-u-hc-h11', {
+                hour: 'numeric', minute: 'numeric', timeZone: 'UTC',
+                hour12: false, hourCycle: 'h12',
+            });
+            const resolved = dtf.resolvedOptions();
+            const date = new Intl.DateTimeFormat('de-u-hc-h11', { dateStyle: 'short' });
+        "}),
+        TestAction::assert_eq("resolved.locale", crate::js_string!("en-US")),
+        TestAction::assert_eq("resolved.hourCycle", crate::js_string!("h23")),
+        TestAction::assert_eq("resolved.hour12", false),
+        TestAction::assert_eq("dtf.format(0)", crate::js_string!("00:00")),
+        TestAction::assert_eq("dtf.formatRange(0, 0)", crate::js_string!("00:00")),
+        TestAction::assert_eq(
+            "date.resolvedOptions().locale",
+            crate::js_string!("de-u-hc-h11"),
+        ),
+        TestAction::assert("!('hourCycle' in date.resolvedOptions())"),
+        TestAction::assert("!('hour12' in date.resolvedOptions())"),
+        TestAction::assert_eq(
+            "new Intl.DateTimeFormat('ja', { timeStyle: 'short', hour12: true }).resolvedOptions().hourCycle",
+            crate::js_string!("h11"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.DateTimeFormat('fr', { hour: 'numeric' }).resolvedOptions().hourCycle",
+            crate::js_string!("h23"),
+        ),
+    ]);
+}
