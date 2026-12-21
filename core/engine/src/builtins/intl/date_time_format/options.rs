@@ -20,7 +20,7 @@ use icu_calendar::cal::{
 use icu_datetime::{
     DateTimeFormatterPreferences,
     fieldsets::builder::{DateFields, ZoneStyle},
-    options::{Length, SubsecondDigits as IcuSubsecondDigits, TimePrecision},
+    options::{Length, SubsecondDigits as IcuSubsecondDigits, TimePrecision, YearStyle},
     preferences::{CalendarAlgorithm, HourCycle as IcuHourCycle},
     scaffold::CldrCalendar,
 };
@@ -302,6 +302,11 @@ impl FormatOptions {
             (None, None, None, Some(era)) => Some(era.to_length()),
             (None, None, None, None) => None,
         }
+    }
+
+    pub(super) fn to_year_style(&self) -> Option<YearStyle> {
+        // ICU4X only accepts a year style when the field set includes a year.
+        (self.year.is_some() && self.era.is_some()).then_some(YearStyle::WithEra)
     }
 
     /// Convert the current `FormatOptions` to a [`DateFields`].
@@ -638,7 +643,9 @@ impl ServicePreferences for DateTimeFormatterPreferences {
             CalendarAlgorithm::Dangi => {
                 has_calendar_data_for_locale::<KoreanTraditional>(id, provider)
             }
-            CalendarAlgorithm::Ethiopic => has_calendar_data_for_locale::<Ethiopian>(id, provider),
+            CalendarAlgorithm::Ethiopic | CalendarAlgorithm::Ethioaa => {
+                has_calendar_data_for_locale::<Ethiopian>(id, provider)
+            }
             CalendarAlgorithm::Gregory => has_calendar_data_for_locale::<Gregorian>(id, provider),
             CalendarAlgorithm::Hebrew => has_calendar_data_for_locale::<Hebrew>(id, provider),
             CalendarAlgorithm::Indian => has_calendar_data_for_locale::<Indian>(id, provider),

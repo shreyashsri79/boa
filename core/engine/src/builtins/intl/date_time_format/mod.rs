@@ -40,7 +40,9 @@ use crate::{
 };
 
 use boa_gc::{Finalize, Trace};
-use icu_calendar::{Iso, preferences::CalendarAlgorithm};
+use icu_calendar::{
+    Iso, options::DateFromFieldsOptions, preferences::CalendarAlgorithm, types::DateFields,
+};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences, FormattedDateTime,
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
@@ -564,8 +566,14 @@ impl ToLocalTime {
     }
 
     pub(crate) fn to_formattable_datetime(&self) -> JsResult<DateTime<Iso>> {
+        // Unlike `try_new_iso`, extended years cover the full ECMAScript date range.
+        let mut fields = DateFields::default();
+        fields.extended_year = Some(self.year);
+        fields.ordinal_month = Some(self.month);
+        fields.day = Some(self.day);
+
         Ok(DateTime {
-            date: Date::try_new_iso(self.year, self.month, self.day)
+            date: Date::try_from_fields(fields, DateFromFieldsOptions::default(), Iso)
                 .ok()
                 .js_expect("TimeClip ensures valid range.")?,
             time: Time::try_new(self.hour, self.minute, self.second, self.subsecond)
@@ -662,6 +670,11 @@ pub(crate) fn create_date_time_format(
         &mut intl_options,
         context.intl_provider(),
     )?;
+
+    // A calendar supplied via options need not appear in the resolved locale.
+    // Keep ICU4X's locale default when no calendar was requested.
+    let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
+    formatter_preferences.calendar_algorithm = intl_options.preferences.calendar_algorithm;
 
     // TODO: The resolved calendar, numbering system, and hour cycle should come from
     // the ICU4X locale resolution result, not hardcoded defaults. However, ICU4X does
@@ -874,14 +887,14 @@ pub(crate) fn create_date_time_format(
     // 34. Return dateTimeFormat.
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
     let range_formatter = DateRangeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
@@ -1164,6 +1177,7 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     let mut builder = FieldSetBuilder::default();
     builder.length = format_options.to_length();
     builder.date_fields = format_options.to_date_fields();
+    builder.year_style = format_options.to_year_style();
     builder.time_precision = format_options.to_time_fields();
     builder.zone_style = format_options.to_zone_style();
     builder
