@@ -46,6 +46,7 @@ use icu_datetime::{
     fieldsets::{builder::FieldSetBuilder, enums::CompositeFieldSet},
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
     preferences::HourCycle as IcuHourCycle,
+    provider::fields::components,
     range::{DateRangeFormatter, FormattedDateRange},
 };
 use icu_decimal::preferences::NumberingSystem;
@@ -91,6 +92,7 @@ pub(crate) struct DateTimeFormat {
     numbering_system: Option<NumberingSystem>,
     hour_cycle: Option<IcuHourCycle>,
     date_style: Option<FieldStyle>,
+    two_digit_year: bool,
     time_style: Option<FieldStyle>,
     fractional_second_digits: Option<SubsecondDigits>,
     time_zone: FormatTimeZone,
@@ -886,12 +888,28 @@ pub(crate) fn create_date_time_format(
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
+    // ICU4X can expand a short year to disambiguate centuries. Determine
+    // the locale's year width once, using an unambiguous reference date.
+    let two_digit_year = if matches!(date_style, Some(FieldStyle::Short)) {
+        let dt = ToLocalTime::from_local_epoch_nanoseconds(0).to_formattable_datetime()?;
+        let sample = ZonedDateTime {
+            date: dt.date,
+            time: dt.time,
+            zone: time_zone.to_time_zone_info().at_date_time(dt),
+        };
+        let pattern = formatter.format(&sample).pattern();
+        components::Bag::from(&pattern).year == Some(components::Year::TwoDigit)
+    } else {
+        false
+    };
+
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
         numbering_system: intl_options.preferences.numbering_system,
         hour_cycle: intl_options.preferences.hour_cycle,
         date_style,
+        two_digit_year,
         time_style,
         fractional_second_digits: format_options.fractional_second_digits(),
         time_zone,
@@ -918,14 +936,24 @@ pub(crate) fn format_date_time(
     // 3. For each Record { [[Type]], [[Value]] } part of parts, do
     //        a. Set result to the string-concatenation of result and part.[[Value]].
     // 4. Return result.
-    Ok(JsString::from(parts.to_string()).into())
+    date_time_string(dtf, &parts)
 }
 
-pub(crate) fn format_date_time_to_parts(
+fn date_time_string(dtf: &DateTimeFormat, parts: &impl Writeable) -> JsResult<JsValue> {
+    if !dtf.two_digit_year {
+        return Ok(JsString::from(parts.write_to_string()).into());
+    }
+    let result: String = collect_date_time_parts(dtf, parts)?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect();
+    Ok(JsString::from(result).into())
+}
+
+fn collect_date_time_parts(
     dtf: &DateTimeFormat,
-    timestamp: f64,
-    context: &mut Context,
-) -> JsResult<JsArray> {
+    parts: &impl Writeable,
+) -> JsResult<Vec<(&'static str, String)>> {
     #[derive(Debug, Clone)]
     struct PartsCollector(Vec<(&'static str, String)>);
 
@@ -957,20 +985,40 @@ pub(crate) fn format_date_time_to_parts(
         }
     }
 
-    // 1. Let parts be ? PartitionDateTimePattern(dateTimeFormat, x).
-    let parts = partition_date_time_pattern(dtf, timestamp, context)?;
-
     let mut collector = PartsCollector(Vec::new());
     parts
         .write_to_parts(&mut collector)
         .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;
+
+    // Preserve era-bearing dates. For a two-digit pattern, retain the last
+    // two localized digits of each year, including both endpoints of a range.
+    if dtf.two_digit_year && !collector.0.iter().any(|(kind, _)| *kind == "era") {
+        for (kind, value) in &mut collector.0 {
+            if *kind == "year"
+                && let Some((start, _)) = value.char_indices().rev().nth(1)
+            {
+                value.drain(..start);
+            }
+        }
+    }
+    Ok(collector.0)
+}
+
+pub(crate) fn format_date_time_to_parts(
+    dtf: &DateTimeFormat,
+    timestamp: f64,
+    context: &mut Context,
+) -> JsResult<JsArray> {
+    // 1. Let parts be ? PartitionDateTimePattern(dateTimeFormat, x).
+    let parts = partition_date_time_pattern(dtf, timestamp, context)?;
+    let parts = collect_date_time_parts(dtf, &parts)?;
 
     // 2. Let result be ! ArrayCreate(0).
     let result = JsArray::new(context)?;
     // 3. Let n be 0.
     // 4. For each Record { [[Type]], [[Value]] } part of parts, do
     //     e. Set n to n + 1.
-    for (n, (typ, value)) in collector.0.into_iter().enumerate() {
+    for (n, (typ, value)) in parts.into_iter().enumerate() {
         // a. Let partObj be OrdinaryObjectCreate(%Object.prototype%).
         let part_obj = context
             .intrinsics()
@@ -1044,7 +1092,7 @@ fn format_date_time_range(
     // 3. For each Record { [[Type]], [[Value]], [[Source]] } part of parts, do
     //        a. Set result to the string-concatenation of result and part.[[Value]].
     // 4. Return result.
-    Ok(JsString::from(parts.to_string()).into())
+    date_time_string(dtf, &parts)
 }
 
 fn partition_date_time_range_pattern<'a>(
