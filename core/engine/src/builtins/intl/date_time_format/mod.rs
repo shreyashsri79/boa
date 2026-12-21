@@ -712,9 +712,20 @@ pub(crate) fn create_date_time_format(
 
     // 16. If timeZone is undefined, then
     let time_zone = if time_zone.is_undefined() {
-        // TODO (nekevss): Resolve system time zone
         // a. Set timeZone to SystemTimeZoneIdentifier().
-        JsString::from("Etc/UTC")
+        // Match Temporal's opt-in access to the host zone. An unavailable
+        // system identifier must not make the default formatter throw.
+        #[cfg(feature = "system-time-zone")]
+        if let Ok(id) = iana_time_zone::get_timezone()
+            && !matches!(id.as_str(), "Etc/UTC" | "Etc/GMT")
+            && context.timezone_provider().get(id.as_bytes()).is_ok()
+        {
+            js_string!(id)
+        } else {
+            js_string!("UTC")
+        }
+        #[cfg(not(feature = "system-time-zone"))]
+        js_string!("UTC")
     // 17. Else,
     } else {
         // a. Set timeZone to ? ToString(timeZone).
