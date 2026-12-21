@@ -116,3 +116,28 @@ fn dtf_ctor_observable_behavior() {
         TestAction::assert_eq("expected[1] === 'error-thrown'", true),
     ]);
 }
+
+#[test]
+fn dtf_short_date_year() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const date = Date.UTC(1886, 4, 1, 14, 12);
+            const options = { dateStyle: 'short', timeZone: 'UTC' };
+            const us = new Intl.DateTimeFormat('en-US', options);
+            const gb = new Intl.DateTimeFormat('en-GB', options);
+            const arab = new Intl.DateTimeFormat('en-US-u-nu-arab', options);
+            const long = new Intl.DateTimeFormat('en-US', { ...options, dateStyle: 'long' });
+            const combined = new Intl.DateTimeFormat('en-US', { ...options, timeStyle: 'short' });
+            const year = (formatter, instant) =>
+                formatter.formatToParts(instant).find(p => p.type === 'year').value;
+        "}),
+        TestAction::assert("us.format(date) === '5/1/86'"),
+        TestAction::assert("year(us, date) === '86'"),
+        TestAction::assert("year(combined, date) === '86'"),
+        TestAction::assert("us.formatRange(date, date) === us.format(date)"),
+        TestAction::assert("year(us, Date.UTC(2105, 4, 1)) === '05'"),
+        TestAction::assert("year(arab, date) === year(arab, Date.UTC(1986, 4, 1))"),
+        TestAction::assert("year(gb, date) === '1886'"),
+        TestAction::assert("year(long, date) === '1886'"),
+    ]);
+}
