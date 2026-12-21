@@ -11,13 +11,41 @@ use icu_provider::{
 };
 
 use crate::{
+    TestAction,
     builtins::intl::{
         Service, ServicePreferences,
         locale::{default_locale, resolve_locale},
         options::{IntlOptions, LocaleMatcher},
     },
     context::icu::IntlProvider,
+    js_str, run_test_actions,
 };
+
+#[test]
+fn likely_subtags_for_und() {
+    run_test_actions([
+        TestAction::run("const und = new Intl.Locale('und');"),
+        TestAction::assert_eq("und.maximize().toString()", js_str!("en-Latn-US")),
+        TestAction::assert_eq("und.minimize().toString()", js_str!("en")),
+        TestAction::run("const aq = new Intl.Locale('und-AQ-fonipa-u-co-phonebk');"),
+        TestAction::assert_eq(
+            "aq.maximize().toString()",
+            js_str!("en-Latn-AQ-fonipa-u-co-phonebk"),
+        ),
+        TestAction::assert_eq(
+            "aq.minimize().toString()",
+            js_str!("en-AQ-fonipa-u-co-phonebk"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-Thai').maximize().toString()",
+            js_str!("th-Thai-TH"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('und-AT').minimize().toString()",
+            js_str!("de-AT"),
+        ),
+    ]);
+}
 
 #[derive(Debug, Copy, Clone)]
 struct TestPreferences {
