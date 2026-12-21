@@ -68,6 +68,28 @@ fn dtf_basic() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn dtf_format_to_parts_calendar_year() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            function yearPart(calendar) {
+                const formatter = new Intl.DateTimeFormat('en', {
+                    calendar,
+                    timeZone: 'UTC',
+                    year: 'numeric',
+                    month: 'numeric',
+                    day: 'numeric',
+                });
+                const parts = formatter.formatToParts(Date.UTC(2050, 0, 1));
+                return parts.find(({ type }) => type === 'year' || type === 'relatedYear').value;
+            }
+        "}),
+        TestAction::assert_eq("yearPart('buddhist') === '2593'", true),
+        TestAction::assert_eq("yearPart('chinese') === '2049'", true),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn date_to_locale_string() {
     run_test_actions([
         TestAction::run(indoc! {"
