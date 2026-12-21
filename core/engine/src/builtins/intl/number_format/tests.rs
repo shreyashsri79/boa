@@ -1,6 +1,53 @@
 use crate::builtins::intl::number_format::RoundingIncrement;
 use fixed_decimal::RoundingIncrement::*;
 
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn scientific_and_engineering_notation() {
+    use crate::{TestAction, js_string, run_test_actions};
+
+    run_test_actions([
+        TestAction::run(indoc::indoc! {"
+            const scientific = new Intl.NumberFormat('de-DE', { notation: 'scientific' });
+            const engineering = new Intl.NumberFormat('en-US', { notation: 'engineering' });
+            function parts(formatter, value) {
+                return formatter.formatToParts(value).map(p => p.type + '=' + p.value).join('|');
+            }
+        "}),
+        TestAction::assert_eq("scientific.format(543211.1)", js_string!("5,432E5")),
+        TestAction::assert_eq("engineering.format(543211.1)", js_string!("543.211E3")),
+        TestAction::assert_eq("engineering.format(0.000345)", js_string!("345E-6")),
+        TestAction::assert_eq("scientific.format(-0)", js_string!("-0E0")),
+        TestAction::assert_eq("scientific.format(9.9999)", js_string!("1E1")),
+        TestAction::assert_eq("engineering.format(999.9999)", js_string!("1E3")),
+        TestAction::assert_eq("scientific.format(10n ** 1000n)", js_string!("1E1000")),
+        TestAction::assert_eq(
+            "parts(scientific, -0.0345)",
+            js_string!(
+                "minusSign=-|integer=3|decimal=,|fraction=45|exponentSeparator=E|exponentMinusSign=-|exponentInteger=2"
+            ),
+        ),
+        TestAction::assert_eq(
+            "parts(engineering, 543000n)",
+            js_string!("integer=543|exponentSeparator=E|exponentInteger=3"),
+        ),
+        TestAction::assert_eq(
+            "parts(engineering, -Infinity)",
+            js_string!("minusSign=-|infinity=∞"),
+        ),
+        TestAction::assert_eq("parts(scientific, NaN)", js_string!("nan=NaN")),
+        TestAction::assert_eq(
+            indoc::indoc! {"
+                new Intl.NumberFormat('en-US', {
+                    notation: 'engineering', signDisplay: 'always',
+                    minimumFractionDigits: 2, maximumFractionDigits: 2
+                }).format('0.000999999')
+            "},
+            js_string!("+1.00E-3"),
+        ),
+    ]);
+}
+
 #[test]
 fn u16_to_rounding_increment_sunny_day() {
     #[rustfmt::skip]
