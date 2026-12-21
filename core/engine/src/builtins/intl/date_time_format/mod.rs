@@ -663,6 +663,11 @@ pub(crate) fn create_date_time_format(
         context.intl_provider(),
     )?;
 
+    // The resolved locale omits calendars supplied only through options.
+    // Leave the calendar unset for ICU if neither source specified one.
+    let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
+    formatter_preferences.calendar_algorithm = intl_options.preferences.calendar_algorithm;
+
     // TODO: The resolved calendar, numbering system, and hour cycle should come from
     // the ICU4X locale resolution result, not hardcoded defaults. However, ICU4X does
     // not yet expose getters for these computed values on DateTimeFormatter.
@@ -874,14 +879,14 @@ pub(crate) fn create_date_time_format(
     // 34. Return dateTimeFormat.
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
 
     let range_formatter = DateRangeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| js_error!(RangeError: "failed to load formatter: {}", e))?;
