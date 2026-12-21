@@ -1,9 +1,13 @@
-use std::{cell::Cell, fmt};
+use std::{
+    cell::Cell,
+    fmt::{self, Write},
+};
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
+use fixed_decimal::{Decimal, FloatPrecision, Sign, SignDisplay};
 use icu_decimal::{
-    CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
+    AbstractFormatter, CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences,
+    FormattedDecimal, FormattedSign,
     options::{DecimalFormatterOptions, GroupingStrategy},
     preferences::NumberingSystem,
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
@@ -13,7 +17,7 @@ use icu_locale::{Locale, extensions::unicode::Value};
 use icu_provider::{DataMarker, DataMarkerAttributes, DynamicDataProvider, buf::BufferMarker};
 use num_bigint::BigInt;
 use num_traits::Num;
-use writeable::{PartsWrite, Writeable, adapters::CoreWriteAsPartsWrite};
+use writeable::{Part, PartsWrite, Writeable, adapters::CoreWriteAsPartsWrite};
 
 use super::{
     Service,
@@ -46,44 +50,69 @@ pub(crate) use options::*;
 #[cfg(test)]
 mod tests;
 
+enum MathematicalValue {
+    Finite(Decimal),
+    Infinity,
+    NegativeInfinity,
+    NaN,
+}
+
+fn decimal_part(value: &'static str) -> Part {
+    Part {
+        category: "decimal",
+        value,
+    }
+}
+
+pub(crate) struct NumberSymbol(&'static str, &'static str);
+
+impl Writeable for NumberSymbol {
+    fn write_to_parts<S: PartsWrite + ?Sized>(&self, sink: &mut S) -> fmt::Result {
+        sink.with_part(decimal_part(self.0), |w| w.write_str(self.1))
+    }
+}
+
 pub(crate) enum FormattedNumber<'a, T> {
     Decimal(FormattedDecimal<'a>),
     Compact(T),
+    Scientific {
+        significand: FormattedDecimal<'a>,
+        exponent: i32,
+        formatter: &'a DecimalFormatter,
+    },
+    NonFinite(FormattedSign<'a, NumberSymbol>),
 }
 
 impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
-    fn write_to<W: core::fmt::Write + ?Sized>(&self, sink: &mut W) -> core::fmt::Result {
+    fn write_to_parts<S: PartsWrite + ?Sized>(&self, sink: &mut S) -> fmt::Result {
         match self {
-            FormattedNumber::Decimal(d) => d.write_to(sink),
-            FormattedNumber::Compact(c) => c.write_to(sink),
-        }
-    }
-
-    fn write_to_parts<S: PartsWrite + ?Sized>(&self, sink: &mut S) -> core::fmt::Result {
-        match self {
-            FormattedNumber::Decimal(d) => d.write_to_parts(sink),
-            FormattedNumber::Compact(c) => c.write_to_parts(sink),
-        }
-    }
-
-    fn writeable_length_hint(&self) -> writeable::LengthHint {
-        match self {
-            FormattedNumber::Decimal(d) => d.writeable_length_hint(),
-            FormattedNumber::Compact(c) => c.writeable_length_hint(),
-        }
-    }
-
-    fn writeable_borrow(&self) -> Option<&str> {
-        match self {
-            FormattedNumber::Decimal(d) => d.writeable_borrow(),
-            FormattedNumber::Compact(c) => c.writeable_borrow(),
-        }
-    }
-
-    fn write_to_string(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            FormattedNumber::Decimal(d) => d.write_to_string(),
-            FormattedNumber::Compact(c) => c.write_to_string(),
+            Self::Decimal(d) => d.write_to_parts(sink),
+            Self::Compact(c) => c.write_to_parts(sink),
+            Self::NonFinite(symbol) => symbol.write_to_parts(sink),
+            Self::Scientific {
+                significand,
+                exponent,
+                formatter,
+            } => {
+                significand.write_to_parts(sink)?;
+                // ICU4X does not yet expose the locale's exponential symbol.
+                NumberSymbol("exponentSeparator", "E").write_to_parts(sink)?;
+                if *exponent < 0 {
+                    sink.with_part(decimal_part("exponentMinusSign"), |w| {
+                        formatter.format_sign("", Sign::Negative).write_to(w)
+                    })?;
+                }
+                sink.with_part(decimal_part("exponentInteger"), |w| {
+                    // Localize the digits without applying grouping to long exponents.
+                    let digits = Decimal::from(exponent.unsigned_abs());
+                    for magnitude in digits.magnitude_range().rev() {
+                        formatter
+                            .format(&Decimal::from(digits.digit_at(magnitude)))
+                            .write_to(w)?;
+                    }
+                    Ok(())
+                })
+            }
         }
     }
 }
@@ -97,17 +126,6 @@ enum Formatter {
         inner: CompactDecimalFormatter,
         display: CompactDisplay,
     },
-}
-
-impl Formatter {
-    fn format<'l>(&'l self, decimal: &'l Decimal) -> FormattedNumber<'l, impl Writeable> {
-        match self {
-            Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
-                FormattedNumber::Decimal(fmt.format(decimal))
-            }
-            Formatter::Compact { inner, .. } => FormattedNumber::Compact(inner.format(decimal)),
-        }
-    }
 }
 
 #[derive(Debug, Finalize, JsData)]
@@ -136,7 +154,7 @@ unsafe impl Trace for NumberFormat {
 impl NumberFormat {
     /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
     ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
+    /// The returned struct implements `Writeable`, allowing to either write the number as a full
     /// string or by parts.
     ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
@@ -146,12 +164,90 @@ impl NumberFormat {
         value: &'l mut Decimal,
     ) -> FormattedNumber<'l, impl Writeable> {
         // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
-        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
-
-        self.digit_options.format_fixed_decimal(value);
+        let exponent = match self.formatter {
+            Formatter::Scientific(_) => self.scale_and_round(value, 1),
+            Formatter::Engineering(_) => self.scale_and_round(value, 3),
+            Formatter::Standard(_) | Formatter::Compact { .. } => {
+                self.digit_options.format_fixed_decimal(value);
+                0
+            }
+        };
         value.apply_sign_display(self.sign_display);
 
-        self.formatter.format(value)
+        match &self.formatter {
+            Formatter::Standard(fmt) => FormattedNumber::Decimal(fmt.format(value)),
+            Formatter::Compact { inner, .. } => FormattedNumber::Compact(inner.format(value)),
+            Formatter::Scientific(formatter) | Formatter::Engineering(formatter) => {
+                FormattedNumber::Scientific {
+                    significand: formatter.format(value),
+                    exponent,
+                    formatter,
+                }
+            }
+        }
+    }
+
+    /// [ComputeExponent](https://tc39.es/ecma402/#sec-computeexponent) and round
+    /// the significand. Engineering exponents floor to a multiple of three.
+    fn scale_and_round(&self, value: &mut Decimal, interval: i16) -> i32 {
+        let magnitude = value.nonzero_magnitude_start();
+        let remainder = magnitude.rem_euclid(interval);
+        let mut exponent = i32::from(magnitude) - i32::from(remainder);
+
+        // Normalize first, then shift up to two places for engineering notation.
+        // At i16::MIN the first shift leaves one extra place to move.
+        value.multiply_pow10(magnitude.saturating_neg());
+        value.trim_start();
+        value.multiply_pow10(remainder + i16::from(magnitude == i16::MIN));
+
+        let mut rounded = value.clone();
+        self.digit_options.format_fixed_decimal(&mut rounded);
+        if rounded.nonzero_magnitude_start() >= interval {
+            // A carry crossed an exponent boundary. Round again from the original
+            // digits so that rounding mode and minimum fraction digits still apply.
+            exponent += i32::from(interval);
+            value.multiply_pow10(-interval);
+            self.digit_options.format_fixed_decimal(value);
+        } else {
+            *value = rounded;
+        }
+        exponent
+    }
+
+    fn format_value<'a>(&'a self, value: &'a mut MathematicalValue) -> impl Writeable + 'a {
+        // Non-finite values have no significand or exponent. For sign display,
+        // infinities behave like nonzero numbers and NaN behaves like positive zero.
+        let (symbol, sign_value) = match value {
+            MathematicalValue::Finite(value) => return self.format(value),
+            MathematicalValue::Infinity => (NumberSymbol("infinity", "∞"), 1),
+            MathematicalValue::NegativeInfinity => (NumberSymbol("infinity", "∞"), -1),
+            MathematicalValue::NaN => {
+                // ICU4X decimal symbols do not yet include NaN.
+                let id = &self.locale.id;
+                let traditional_chinese = id.language.as_str() == "zh"
+                    && match id.script {
+                        Some(script) => script.as_str() == "Hant",
+                        None => id
+                            .region
+                            .is_some_and(|r| matches!(r.as_str(), "TW" | "HK" | "MO")),
+                    };
+                let nan = if traditional_chinese {
+                    "非數值"
+                } else {
+                    "NaN"
+                };
+                (NumberSymbol("nan", nan), 0)
+            }
+        };
+        let sign = Decimal::from(sign_value)
+            .with_sign_display(self.sign_display)
+            .sign;
+        FormattedNumber::NonFinite(match &self.formatter {
+            Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
+                fmt.format_sign(symbol, sign)
+            }
+            Formatter::Compact { inner, .. } => inner.format_sign(symbol, sign),
+        })
     }
 }
 
@@ -620,7 +716,10 @@ impl NumberFormat {
                         let mut x = to_intl_mathematical_value(value, context)?;
 
                         // 5. Return FormatNumeric(nf, x).
-                        Ok(js_string!(nf.borrow().data().format(&mut x).write_to_string()).into())
+                        Ok(
+                            js_string!(nf.borrow().data().format_value(&mut x).write_to_string())
+                                .into(),
+                        )
                     },
                     nf_clone,
                 ),
@@ -647,7 +746,7 @@ impl NumberFormat {
         #[derive(Debug, Clone)]
         struct PartsCollector(Vec<(&'static str, String)>);
 
-        impl fmt::Write for PartsCollector {
+        impl Write for PartsCollector {
             // TODO: is this the correct way to catch literals?
             fn write_str(&mut self, s: &str) -> fmt::Result {
                 self.0.push(("literal", String::from(s)));
@@ -660,7 +759,7 @@ impl NumberFormat {
 
             fn with_part(
                 &mut self,
-                part: writeable::Part,
+                part: Part,
                 mut f: impl FnMut(&mut Self::SubPartsWrite) -> fmt::Result,
             ) -> fmt::Result {
                 let mut string = CoreWriteAsPartsWrite(String::new());
@@ -689,7 +788,7 @@ impl NumberFormat {
         //
         // 1. Let parts be PartitionNumberPattern(numberFormat, x).
         let nf = nf.borrow();
-        let parts = nf.data().format(&mut x);
+        let parts = nf.data().format_value(&mut x);
         let mut collector = PartsCollector(Vec::new());
         parts
             .write_to_parts(&mut collector)
@@ -965,19 +1064,20 @@ fn unwrap_number_format(nf: &JsValue, context: &mut Context) -> JsResult<JsObjec
 /// Abstract operation [`ToIntlMathematicalValue ( value )`][spec].
 ///
 /// [spec]: https://tc39.es/ecma402/#sec-tointlmathematicalvalue
-pub(crate) fn to_intl_mathematical_value(
+fn to_intl_mathematical_value(
     value: &JsValue,
     context: &mut Context,
-) -> JsResult<Decimal> {
+) -> JsResult<MathematicalValue> {
     // 1. Let primValue be ? ToPrimitive(value, number).
     let prim_value = value.to_primitive(context, PreferredType::Number)?;
 
-    // TODO: Add support in `Decimal` for infinity and NaN, which
-    // should remove the returned errors.
     match prim_value.variant() {
         // 2. If Type(primValue) is BigInt, return ℝ(primValue).
-        JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_string())
-            .map_err(|err| JsNativeError::range().with_message(err.to_string()).into()),
+        JsVariant::BigInt(bi) => {
+            return Decimal::try_from_str(&bi.to_string())
+                .map(MathematicalValue::Finite)
+                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into());
+        }
         // 3. If Type(primValue) is String, then
         //     a. Let str be primValue.
         JsVariant::String(s) => {
@@ -991,22 +1091,26 @@ pub(crate) fn to_intl_mathematical_value(
             //     c. If rounded is +∞𝔽, return positive-infinity.
             //     d. If rounded is +0𝔽 and intlMV < 0, return negative-zero.
             //     e. If rounded is +0𝔽, return 0.
-            js_string_to_fixed_decimal(&s).ok_or_else(|| {
-                JsNativeError::syntax()
-                    .with_message("could not parse the provided string")
-                    .into()
-            })
+            if let Some(decimal) = js_string_to_fixed_decimal(&s) {
+                return Ok(MathematicalValue::Finite(decimal));
+            }
         }
-        // 4. Else,
-        _ => {
-            // a. Let x be ? ToNumber(primValue).
-            // b. If x is -0𝔽, return negative-zero.
-            // c. Let str be Number::toString(x, 10).
-            let x = prim_value.to_number(context)?;
+        _ => {}
+    }
 
-            Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
-                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into())
-        }
+    // 4. Let x be ? ToNumber(primValue). This also handles invalid strings
+    // and infinity, which cannot be represented by Decimal.
+    let x = prim_value.to_number(context)?;
+    if x.is_nan() {
+        Ok(MathematicalValue::NaN)
+    } else if x == f64::INFINITY {
+        Ok(MathematicalValue::Infinity)
+    } else if x == f64::NEG_INFINITY {
+        Ok(MathematicalValue::NegativeInfinity)
+    } else {
+        Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
+            .map(MathematicalValue::Finite)
+            .map_err(|err| JsNativeError::range().with_message(err.to_string()).into())
     }
 }
 
