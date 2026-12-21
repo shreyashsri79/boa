@@ -68,6 +68,28 @@ fn dtf_basic() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn dtf_explicit_era() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            function includesEra(calendar, era, date = 0) {
+                const formatter = new Intl.DateTimeFormat('en-US', {
+                    calendar, era, year: 'numeric', timeZone: 'UTC',
+                });
+                const part = formatter.formatToParts(date).find(p => p.type === 'era');
+                return !!part && part.value.length > 0 && formatter.format(date).includes(part.value);
+            }
+        "}),
+        TestAction::assert_eq("includesEra('gregory', 'short')", true),
+        TestAction::assert_eq("includesEra('gregory', 'long')", true),
+        TestAction::assert_eq("includesEra('gregory', 'narrow')", true),
+        TestAction::assert_eq("includesEra('gregory', 'short', -8640000000000000)", true),
+        TestAction::assert_eq("includesEra('hebrew', 'long')", true),
+        TestAction::assert_eq("includesEra('chinese', 'long')", false),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn date_to_locale_string() {
     run_test_actions([
         TestAction::run(indoc! {"
