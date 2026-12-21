@@ -8,18 +8,40 @@ use crate::{
         },
         options::get_option,
     },
-    context::icu::IntlProvider,
+    context::icu::{IcuError, IntlProvider},
     js_string,
     object::JsObject,
 };
 
-use icu_locale::extensions::unicode::value;
-use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer};
+use icu_locale::{
+    LanguageIdentifier, Locale, LocaleCanonicalizer, extensions::unicode::value,
+    fallback::provider::LocaleLikelySubtagsLanguageV1,
+};
 use icu_provider::{
-    DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataRequest,
-    DataRequestMetadata, DryDataProvider,
+    DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataProvider,
+    DataRequest, DataRequestMetadata, DryDataProvider,
 };
 use indexmap::IndexSet;
+
+/// Applies Add Likely Subtags, including the final lookup for bare `und`.
+pub(super) fn add_likely_subtags(
+    id: &mut LanguageIdentifier,
+    provider: &IntlProvider,
+) -> Result<(), IcuError> {
+    provider.locale_expander()?.maximize(id);
+
+    // ICU4X stops after the script and region lookups. Fill only missing
+    // subtags from the provider's default when neither lookup resolved `und`.
+    if id.language.is_unknown() {
+        let data =
+            DataProvider::<LocaleLikelySubtagsLanguageV1>::load(provider, DataRequest::default())?;
+        let (language, script, region) = data.payload.get().und;
+        id.language = language;
+        id.script.get_or_insert(script);
+        id.region.get_or_insert(region);
+    }
+    Ok(())
+}
 
 /// Abstract operation `DefaultLocale ( )`
 ///

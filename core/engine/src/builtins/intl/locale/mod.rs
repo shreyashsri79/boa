@@ -359,10 +359,7 @@ impl Locale {
             .clone();
 
         // 3. Let maximal be the result of the Add Likely Subtags algorithm applied to loc.[[Locale]]. If an error is signaled, set maximal to loc.[[Locale]].
-        context
-            .intl_provider()
-            .locale_expander()?
-            .maximize(&mut loc.id);
+        add_likely_subtags(&mut loc.id, context.intl_provider())?;
 
         // 4. Return ! Construct(%Locale%, maximal).
         let prototype = context.intrinsics().constructors().locale().prototype();
@@ -398,10 +395,12 @@ impl Locale {
             .clone();
 
         // 3. Let minimal be the result of the Remove Likely Subtags algorithm applied to loc.[[Locale]]. If an error is signaled, set minimal to loc.[[Locale]].
-        context
-            .intl_provider()
-            .locale_expander()?
-            .minimize(&mut loc.id);
+        let provider = context.intl_provider();
+        // Remove Likely Subtags starts by maximizing the input.
+        if loc.id.language.is_unknown() {
+            add_likely_subtags(&mut loc.id, provider)?;
+        }
+        provider.locale_expander()?.minimize(&mut loc.id);
 
         // 4. Return ! Construct(%Locale%, minimal).
         let prototype = context.intrinsics().constructors().locale().prototype();
