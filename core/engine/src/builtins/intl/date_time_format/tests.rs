@@ -68,6 +68,54 @@ fn dtf_basic() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn dtf_format_range_to_parts() {
+    run_test_actions([
+        TestAction::run(indoc! {"
+            const dtf = new Intl.DateTimeFormat('en-US', {
+                dateStyle: 'medium', timeZone: 'UTC',
+            });
+            const start = Date.UTC(2020, 11, 20);
+            const end = Date.UTC(2020, 11, 22);
+            const parts = dtf.formatRangeToParts(start, end);
+            const single = dtf.formatRangeToParts(start, start);
+            const nextYear = dtf.formatRangeToParts(start, Date.UTC(2021, 0, 1));
+        "}),
+        TestAction::assert_eq(
+            "parts.map(p => p.value).join('') === dtf.formatRange(start, end)",
+            true,
+        ),
+        TestAction::assert_eq(
+            indoc! {"
+                parts.map(p => p.type + ':' + p.source).join(',') ===
+                    'month:shared,literal:shared,day:startRange,literal:shared,' +
+                    'day:endRange,literal:shared,year:shared'
+            "},
+            true,
+        ),
+        TestAction::assert_eq("single.every(p => p.source === 'shared')", true),
+        TestAction::assert_eq(
+            "JSON.stringify(dtf.formatRangeToParts(start, start + 1)) === JSON.stringify(single)",
+            true,
+        ),
+        TestAction::assert_eq(
+            indoc! {"
+                nextYear.filter(p => p.type === 'literal').map(p => p.source).join(',') ===
+                    'startRange,startRange,shared,endRange,endRange'
+            "},
+            true,
+        ),
+        TestAction::assert_eq(
+            indoc! {"
+                JSON.stringify(single.map(({type, value}) => ({type, value}))) ===
+                    JSON.stringify(dtf.formatToParts(start))
+            "},
+            true,
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn date_to_locale_string() {
     run_test_actions([
         TestAction::run(indoc! {"
