@@ -13,7 +13,7 @@ use crate::{
     object::JsObject,
 };
 
-use icu_locale::extensions::unicode::value;
+use icu_locale::extensions::unicode::{Value, value};
 use icu_locale::{LanguageIdentifier, Locale, LocaleCanonicalizer};
 use icu_provider::{
     DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataRequest,
@@ -80,7 +80,6 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
 
     // TODO: Remove this workaround once ICU4X supports canonicalization of
     // Unicode extension value aliases (unicode-org/icu4x#3483).
-    // Currently ICU4X does not canonicalize "yes" → "true" for certain keys.
     let keys: Vec<_> = tag
         .extensions
         .unicode
@@ -98,10 +97,62 @@ pub(crate) fn locale_from_value(tag: &JsValue, context: &mut Context) -> JsResul
                     *v = value!("true");
                 }
             }
+            "tz" => {
+                if let Some(v) = tag.extensions.unicode.keywords.get_mut(&k) {
+                    canonicalize_time_zone(v);
+                }
+            }
             _ => {}
         }
     }
     Ok(tag)
+}
+
+// CLDR 49 common/bcp47/timezone.xml: deprecated types with a preferred
+// replacement and aliases that are well-formed Unicode type subtags.
+fn canonicalize_time_zone(zone: &mut Value) {
+    let Some(subtag) = zone.as_single_subtag() else {
+        return;
+    };
+    *zone = match subtag.as_str() {
+        "aqams" => value!("aqmcm"),
+        "aukns" => value!("auhba"),
+        "caffs" => value!("cawnp"),
+        "camtr" | "canpg" | "cathu" => value!("cator"),
+        "capnt" => value!("caiql"),
+        "cayzf" => value!("caedm"),
+        "cet" | "met" => value!("bebru"),
+        "cnckg" | "cnhrb" | "prc" => value!("cnsha"),
+        "cnkhg" => value!("cnurc"),
+        "cuba" => value!("cuhav"),
+        "eet" => value!("grath"),
+        "egypt" => value!("egcai"),
+        "eire" => value!("iedub"),
+        "est" => value!("papty"),
+        "factory" => value!("unk"),
+        "gaza" => value!("gazastrp"),
+        "gmt0" => value!("gmt"),
+        "hongkong" => value!("hkhkg"),
+        "hst" | "umjon" => value!("ushnl"),
+        "iceland" => value!("isrey"),
+        "iran" => value!("irthr"),
+        "israel" => value!("jeruslm"),
+        "jamaica" => value!("jmkin"),
+        "japan" => value!("jptyo"),
+        "libya" => value!("lytip"),
+        "mncoq" => value!("mnuln"),
+        "mst" => value!("usphx"),
+        "mxstis" => value!("mxtij"),
+        "navajo" | "usnavajo" => value!("usden"),
+        "poland" => value!("plwaw"),
+        "portugal" | "wet" => value!("ptlis"),
+        "roc" => value!("twtpe"),
+        "rok" => value!("krsel"),
+        "turkey" => value!("trist"),
+        "uaozh" | "uauzh" => value!("uaiev"),
+        "uct" | "zulu" => value!("utc"),
+        _ => return,
+    };
 }
 
 /// Abstract operation `CanonicalizeLocaleList ( locales )`
