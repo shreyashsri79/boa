@@ -11,12 +11,14 @@ use icu_provider::{
 };
 
 use crate::{
+    TestAction,
     builtins::intl::{
         Service, ServicePreferences,
         locale::{default_locale, resolve_locale},
         options::{IntlOptions, LocaleMatcher},
     },
     context::icu::IntlProvider,
+    js_string, run_test_actions,
 };
 
 #[derive(Debug, Copy, Clone)]
@@ -143,4 +145,22 @@ fn locale_resolution() {
     let locale =
         resolve_locale::<TestService>([locale!("bn-Arab")], &mut options, &provider).unwrap();
     assert_eq!(locale, "bn-u-nu-beng".parse().unwrap());
+}
+
+#[test]
+fn canonicalize_time_zone_aliases() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales(['und-u-tz-cnckg', 'und-u-tz-cnsha']).join()",
+            js_string!("und-u-tz-cnsha"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.Locale('en-u-ca-gregory-tz-EST').toString()",
+            js_string!("en-u-ca-gregory-tz-papty"),
+        ),
+        TestAction::assert_eq(
+            "Intl.getCanonicalLocales('en-u-co-zulu-tz-zulu-extra')[0]",
+            js_string!("en-u-co-zulu-tz-zulu-extra"),
+        ),
+    ]);
 }
