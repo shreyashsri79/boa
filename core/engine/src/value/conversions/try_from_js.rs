@@ -448,3 +448,37 @@ fn js_map_into_rust_map() -> JsResult<()> {
     assert_eq!(expected_btree_map, btree_map);
     Ok(())
 }
+
+#[test]
+fn derive_reads_accessors_and_inherited_properties() {
+    #[derive(Debug, PartialEq, Eq, boa_macros::TryFromJs)]
+    struct Options {
+        status: Option<i32>,
+    }
+
+    let context = &mut Context::default();
+    for (source, status) in [
+        ("({ get status() { return 1; } })", Some(1)),
+        ("Object.create({ status: 2 })", Some(2)),
+        ("new (class { get status() { return 3; } })()", Some(3)),
+        ("new Proxy({ status: 4 }, {})", Some(4)),
+        ("({})", None),
+    ] {
+        let value = context
+            .eval(boa_engine::Source::from_bytes(source))
+            .unwrap();
+        assert_eq!(
+            Options::try_from_js(&value, context).unwrap(),
+            Options { status },
+            "{source}"
+        );
+    }
+
+    let value = context
+        .eval(boa_engine::Source::from_bytes(
+            "({ get status() { throw new RangeError('getter'); } })",
+        ))
+        .unwrap();
+    let error = Options::try_from_js(&value, context).unwrap_err();
+    assert!(error.to_string().starts_with("RangeError: getter"));
+}

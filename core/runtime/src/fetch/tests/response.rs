@@ -683,3 +683,18 @@ fn response_url_list_and_redirected() {
         }),
     ]);
 }
+
+#[test]
+fn response_init_reads_accessors_and_inherited_properties() {
+    run_test_actions([
+        TestAction::harness(),
+        TestAction::inspect_context(|ctx| register(&[], ctx)),
+        TestAction::run(
+            r#"
+                assertEq(new Response("", { get status() { return 201; } }).status, 201);
+                assertEq(new Response("", Object.create({ status: 202 })).status, 202);
+                assertEq(Response.json({}, new Proxy({ status: 203 }, {})).status, 203);
+            "#,
+        ),
+    ]);
+}

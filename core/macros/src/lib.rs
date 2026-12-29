@@ -564,14 +564,10 @@ fn generate_conversion(
             .map_err(|err| vec![err])?;
         }
 
-        let error_str = format!("cannot get property {name} of value");
         final_fields.push(quote! {
-            let #name = match props.get(&::boa_engine::js_string!(#field_name).into()) {
-                Some(pd) => pd.value().ok_or_else(|| ::boa_engine::JsError::from(
-                        ::boa_engine::JsNativeError::typ().with_message(#error_str)
-                    ))?.clone().try_js_into(context)?,
-                None => ::boa_engine::JsValue::undefined().try_js_into(context)?,
-            };
+            let #name = o
+                .get(::boa_engine::js_string!(#field_name), context)?
+                .try_js_into(context)?;
         });
 
         if let Some(method) = from_js_with {
@@ -582,10 +578,7 @@ fn generate_conversion(
         }
     }
 
-    // TODO: this could possibly skip accessors. Consider using `JsObject::get` instead.
     Ok(quote! {
-        let o = o.borrow();
-        let props = o.properties();
         #(#final_fields)*
         Ok(Self {
             #(#field_list),*
