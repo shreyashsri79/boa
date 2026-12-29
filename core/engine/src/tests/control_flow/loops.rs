@@ -922,3 +922,67 @@ fn for_in_continue_label() {
         js_str!("00"),
     )]);
 }
+
+#[test]
+fn for_in_abrupt_completion_keeps_outer_iterator() {
+    run_test_actions([
+        // The outer loop has to go on with its own iterator.
+        TestAction::assert_eq(
+            indoc! {r#"
+                {
+                    let seen = "";
+                    for (const x of [1, 2, 3]) {
+                        try { for (const k in { a: 1 }) throw k; } catch {}
+                        seen += x;
+                    }
+                    seen
+                }
+            "#},
+            js_str!("123"),
+        ),
+        TestAction::run(indoc! {r#"
+            let log;
+            function make(name, error) {
+                return {
+                    [Symbol.iterator]() {
+                        return {
+                            next() { return { done: false }; },
+                            return() { log += name; if (error) throw error; return {}; },
+                        };
+                    },
+                };
+            }
+            function run(f) {
+                log = "";
+                try { return log + f(); } catch (e) { return log + e; }
+            }
+        "#}),
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    for (const x of make("a")) for (const k in { p: 1 }) throw "error";
+                })
+            "#},
+            js_str!("aerror"),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    for (const x of make("a")) for (const { y: { z } } in { p: 1 });
+                }).startsWith("aTypeError")
+            "#},
+            true,
+        ),
+        // Here `return` has already closed the `for-in` iterator when closing "b" throws.
+        TestAction::assert_eq(
+            indoc! {r#"
+                run(() => {
+                    for (const x of make("a"))
+                        for (const y of make("b", "error"))
+                            for (const k in { p: 1 }) return 1;
+                })
+            "#},
+            js_str!("baerror"),
+        ),
+    ]);
+}

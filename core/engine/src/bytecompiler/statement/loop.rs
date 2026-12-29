@@ -12,7 +12,7 @@ use boa_ast::{
 use boa_interner::Sym;
 
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, ToJsString},
+    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Register, ToJsString},
     vm::{GeneratorResumeKind, bytecode::BindingOpcode},
 };
 
@@ -195,7 +195,15 @@ impl ByteCompiler<'_> {
 
         self.bytecode.emit_create_for_in_iterator(value.variable());
 
-        self.register_allocator.dealloc(value);
+        // Keep the iterator object, so an abrupt completion can tell this loop's
+        // iterator apart from the iterators of the outer loops.
+        let iterator = value;
+        let next = self.register_allocator.alloc();
+        self.bytecode
+            .emit_iterator_pop(iterator.variable(), next.variable());
+        self.bytecode
+            .emit_iterator_push(iterator.variable(), next.variable());
+        self.register_allocator.dealloc(next);
 
         let start_address = self.next_opcode_location();
         self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
@@ -212,6 +220,7 @@ impl ByteCompiler<'_> {
         self.bytecode.emit_increment_loop_iteration();
 
         let outer_scope = self.push_declarative_scope(for_in_loop.scope());
+        let handler_index = self.push_handler();
 
         // For let/const with a local identifier binding, emit iterator_value
         // directly into the binding's persistent register to avoid a Move.
@@ -268,6 +277,15 @@ impl ByteCompiler<'_> {
         }
 
         self.compile_stmt(for_in_loop.body(), use_expr, true);
+
+        {
+            let no_abrupt = self.jump();
+            self.patch_handler(handler_index);
+            self.discard_for_in_iterator(&iterator);
+            self.bytecode.emit_re_throw();
+            self.patch_jump(no_abrupt);
+        }
+
         self.pop_declarative_scope(outer_scope);
 
         self.bytecode.emit_jump(start_address);
@@ -277,6 +295,34 @@ impl ByteCompiler<'_> {
 
         self.iterator_close(false);
         self.patch_jump(early_exit);
+        self.register_allocator.dealloc(iterator);
+    }
+
+    /// Removes `iterator` from the iterator stack if it is still the last one.
+    ///
+    /// It is already gone if the abrupt completion comes from closing an outer
+    /// iterator, e.g. for a `return` that leaves several loops at once.
+    fn discard_for_in_iterator(&mut self, iterator: &Register) {
+        let last = self.register_allocator.alloc();
+        let next = self.register_allocator.alloc();
+        let flag = self.register_allocator.alloc();
+
+        self.bytecode.emit_iterator_stack_empty(flag.variable());
+        let empty = self.jump_if_true(&flag);
+
+        self.bytecode
+            .emit_iterator_pop(last.variable(), next.variable());
+        self.bytecode
+            .emit_strict_eq(flag.variable(), last.variable(), iterator.variable());
+        let discarded = self.jump_if_true(&flag);
+        self.bytecode
+            .emit_iterator_push(last.variable(), next.variable());
+
+        self.patch_jump(discarded);
+        self.patch_jump(empty);
+        self.register_allocator.dealloc(flag);
+        self.register_allocator.dealloc(next);
+        self.register_allocator.dealloc(last);
     }
 
     pub(crate) fn compile_for_of_loop(
@@ -475,11 +521,7 @@ impl ByteCompiler<'_> {
         self.iterator_close(for_of_loop.r#await());
     }
 
-    fn emit_for_of_using_resource(
-        &mut self,
-        for_of_loop: &ForOfLoop,
-        value: &crate::bytecompiler::Register,
-    ) {
+    fn emit_for_of_using_resource(&mut self, for_of_loop: &ForOfLoop, value: &Register) {
         if for_of_loop.is_using() {
             #[cfg(feature = "experimental")]
             self.bytecode.emit_add_disposable_resource(value.variable());
