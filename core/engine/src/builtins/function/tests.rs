@@ -216,3 +216,33 @@ fn function_constructor_conditional_declaration_in_strict_context() {
         ),
     ]);
 }
+
+#[test]
+fn function_constructor_destructured_last_parameter() {
+    run_test_actions([
+        TestAction::assert_eq("new Function('[x]', 'return x')([7])", 7),
+        TestAction::assert_eq("new Function('{x}', 'return x')({ x: 7 })", 7),
+        TestAction::assert_eq("new Function('a', '[x]', 'return a + x')(1, [7])", 8),
+    ]);
+}
+
+#[test]
+fn function_constructor_trailing_tokens() {
+    run_test_actions([
+        TestAction::assert_native_error(
+            "new Function('x)', 'return 1')",
+            JsNativeErrorKind::Syntax,
+            "failed to parse function parameters: unexpected token ')', formal parameters at line 1, col 2",
+        ),
+        TestAction::assert_native_error(
+            "new Function('x){return 1}//', 'return 2')",
+            JsNativeErrorKind::Syntax,
+            "failed to parse function parameters: unexpected token ')', formal parameters at line 1, col 2",
+        ),
+        TestAction::assert_native_error(
+            "new Function('}, function(){')",
+            JsNativeErrorKind::Syntax,
+            "failed to parse function body: unexpected token '}', function body at line 2, col 1",
+        ),
+    ]);
+}
