@@ -39,6 +39,9 @@ use crate::{
     string::StaticJsStrings,
 };
 
+#[cfg(feature = "system-time-zone")]
+use crate::builtins::temporal::system_time_zone_identifier;
+
 use boa_gc::{Finalize, Trace};
 use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
@@ -712,9 +715,15 @@ pub(crate) fn create_date_time_format(
 
     // 16. If timeZone is undefined, then
     let time_zone = if time_zone.is_undefined() {
-        // TODO (nekevss): Resolve system time zone
         // a. Set timeZone to SystemTimeZoneIdentifier().
-        JsString::from("Etc/UTC")
+        // An unknown system identifier must not make the default formatter throw.
+        #[cfg(feature = "system-time-zone")]
+        match system_time_zone_identifier(context.timezone_provider()).as_deref() {
+            None | Some("Etc/UTC" | "Etc/GMT" | "GMT") => js_string!("UTC"),
+            Some(id) => js_string!(id),
+        }
+        #[cfg(not(feature = "system-time-zone"))]
+        js_string!("UTC")
     // 17. Else,
     } else {
         // a. Set timeZone to ? ToString(timeZone).

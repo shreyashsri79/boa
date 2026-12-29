@@ -231,11 +231,79 @@ impl HostTimeZone for &Context {
         }
         #[cfg(feature = "system-time-zone")]
         {
-            iana_time_zone::get_timezone()
-                .map_err(|_| {
+            system_time_zone_identifier(provider)
+                .ok_or_else(|| {
                     TemporalError::range().with_message("Unable to fetch system time zone")
                 })
                 .and_then(|id| TimeZone::try_from_str_with_provider(&id, provider))
         }
+    }
+}
+
+/// Returns the identifier of the host time zone, or `None` if the provider doesn't know it.
+#[cfg(feature = "system-time-zone")]
+pub(crate) fn system_time_zone_identifier(
+    provider: &(impl TimeZoneProvider + ?Sized),
+) -> Option<String> {
+    // On Unix the `TZ` variable overrides the system configuration. `Date` follows it through
+    // `localtime_r`, but `iana_time_zone` ignores it on most platforms.
+    let tz = if cfg!(unix) {
+        std::env::var("TZ").ok()
+    } else {
+        None
+    };
+    select_time_zone(
+        tz.as_deref(),
+        || iana_time_zone::get_timezone().ok(),
+        provider,
+    )
+}
+
+#[cfg(feature = "system-time-zone")]
+fn select_time_zone(
+    tz: Option<&str>,
+    system: impl FnOnce() -> Option<String>,
+    provider: &(impl TimeZoneProvider + ?Sized),
+) -> Option<String> {
+    let is_known = |id: &str| provider.get(id.as_bytes()).is_ok();
+    if let Some(tz) = tz {
+        let id = tz.strip_prefix(':').unwrap_or(tz);
+        // An empty `TZ` means UTC.
+        if id.is_empty() {
+            return Some("UTC".into());
+        }
+        if is_known(id) {
+            return Some(id.into());
+        }
+    }
+    system().filter(|id| is_known(id))
+}
+
+#[cfg(all(test, feature = "system-time-zone"))]
+mod tests {
+    use super::select_time_zone;
+    use crate::Context;
+
+    #[test]
+    fn tz_variable_overrides_system_time_zone() {
+        let context = Context::default();
+        let select = |tz, system: Option<&str>| {
+            select_time_zone(tz, || system.map(Into::into), context.timezone_provider())
+        };
+        let system = Some("Asia/Tokyo");
+
+        assert_eq!(select(None, system).as_deref(), system);
+        assert_eq!(
+            select(Some("Europe/Berlin"), system).as_deref(),
+            Some("Europe/Berlin")
+        );
+        assert_eq!(
+            select(Some(":Europe/Berlin"), system).as_deref(),
+            Some("Europe/Berlin")
+        );
+        assert_eq!(select(Some(""), system).as_deref(), Some("UTC"));
+        assert_eq!(select(Some("Not/AZone"), system).as_deref(), system);
+        assert_eq!(select(None, Some("Not/AZone")), None);
+        assert_eq!(select(None, None), None);
     }
 }

@@ -16,6 +16,7 @@ boa_engine = { workspace = true, features = [
     "deser",
     "float16",
     "flowgraph",
+    "system-time-zone",
     "temporal",
     "trace",
     "xsum",
